@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { shareApi, apiError } from '../utils/api'
 import { uploadToShare } from '../utils/shareUpload'
 import { useWakeLock } from '../hooks/useWakeLock'
+import { useUploadGuard } from '../hooks/useUploadGuard'
 import { withViewTransition } from '../utils/viewTransition'
 import { Download, Lock, AlertCircle, CheckCircle, Copy, FolderOpen, Upload, Eye, ChevronLeft, ChevronRight } from 'lucide-react'
 import { formatBytes, formatDate } from '../utils/helpers'
@@ -179,6 +180,7 @@ export default function ShareView() {
   // same way it does in the signed-in tray. A visitor uploading 80 MB from a
   // link is no different, so the share page holds a wake lock too.
   useWakeLock(uploads.some((u) => u.status === 'uploading'))
+  useUploadGuard(uploads.some((u) => u.status === 'uploading'))
   const [dragOver, setDragOver] = useState(false)
   // File shown in the viewer. The share root and any row inside a browsed
   // folder both land here; the URL is built from .path, not from a boolean.

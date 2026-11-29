@@ -4,6 +4,11 @@ import { useAuth } from './AuthContext'
 import { fileApi, apiError } from '../utils/api'
 import { resolveConcurrentUploads, uploadFilesWithConcurrency } from '../utils/upload'
 import { createSpeedTracker, etaFromRate } from '../utils/uploadSpeed'
+import {
+  loadQueue, addQueueEntries, removeQueueEntries, clearQueue,
+  fileIdentity, getHandle, deleteHandle,
+} from '../utils/uploadQueue'
+import { pickFilesFallback } from '../utils/filePicker'
 import toast from 'react-hot-toast'
 
 const FileContext = createContext(null)
@@ -21,6 +26,35 @@ async function findFolderByPath(relPath, baseParentPath) {
     const response = await fileApi.folderFlat()
     const wanted = baseParentPath ? `${baseParentPath}/${relPath}` : relPath
     return (response.data?.folders || []).find((f) => f.path === wanted) || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Re-acquire a file from a handle kept across the reload.
+ *
+ * Permission may have lapsed since the handle was stored, so it is asked for
+ * again — the resume starts from a click, which is what a permission request
+ * needs. Returns null whenever the file cannot be produced unchanged.
+ */
+async function recoverFromHandle(entry) {
+  const handle = await getHandle(entry.identity)
+  if (!handle) return null
+
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      const options = { mode: 'read' }
+      let permission = await handle.queryPermission(options)
+      if (permission === 'prompt' && typeof handle.requestPermission === 'function') {
+        permission = await handle.requestPermission(options)
+      }
+      if (permission !== 'granted') return null
+    }
+    const file = await handle.getFile()
+    // name + size + mtime is the identity the handle was stored under; a file
+    // replaced at the same path would otherwise resume the wrong bytes.
+    return fileIdentity(file) === entry.identity ? file : null
   } catch {
     return null
   }
@@ -115,6 +149,9 @@ export function FileProvider({ children }) {
   const [sort, setSort] = useState({ key: 'name', direction: 'asc' })
 
   const [uploads, setUploads] = useState([])
+  // Files whose upload had not finished when the page last went away, read
+  // once at start-up. A resume, or a batch that finishes, rewrites this.
+  const [resumableUploads, setResumableUploads] = useState(() => loadQueue())
   // One AbortController per in-flight upload, keyed by tray row id, so the X on
   // a row stops that file alone. Held in a ref because the controllers are not
   // render output; rebuilding them on every render would drop the handles the
@@ -465,8 +502,13 @@ export function FileProvider({ children }) {
     // Build the directory tree the pick implies, shallowest first so a child
     // never waits on a parent that does not exist yet. Each level's parents are
     // created by the iteration before it.
+    //
+    // A folder pick records the structure in webkitRelativePath. A resume has no
+    // such path — a re-picked File is flat — so the remembered one travels on
+    // the File under __relativePath and is read the same way.
+    const relPathOf = (file) => file.webkitRelativePath || file.__relativePath || ''
     const dirOf = (file) => {
-      const rel = file.webkitRelativePath || ''
+      const rel = relPathOf(file)
       const cut = rel.lastIndexOf('/')
       return cut < 0 ? '' : rel.slice(0, cut)
     }
@@ -479,7 +521,7 @@ export function FileProvider({ children }) {
     // uses this to draw a folder or a file glyph, so "Upload folder" and
     // "Upload files" are told apart at a glance instead of both looking like
     // whatever status the row happens to be in.
-    const fromFolder = list.some((file) => file.webkitRelativePath)
+    const fromFolder = list.some((file) => relPathOf(file))
 
     // `destination` overrides the current folder, for the views that are not
     // hands the answer over. Silently falling back to the root would file the
@@ -543,33 +585,61 @@ export function FileProvider({ children }) {
     // so this does not add a second round trip.
     const concurrencyPromise = resolveConcurrentUploads()
 
-    const jobs = uploadable.map((file, i) => ({
-      // Not crypto.randomUUID(): that is [SecureContext], so it is undefined on
-      // plain HTTP over a LAN address — which is exactly how a self-hosted
-      // server is usually reached. The throw happened before any tray row
-      // existed and no caller passes a .catch, so the upload silently did
-      // nothing at all. The index keeps same-named files distinct, which is the
-      // job the id was actually doing.
-      id: `${batch}:${file.name}:${file.size}:${file.lastModified}:${i}`,
-      name: file.name,
-      // Show where it is going. A folder pick with three report.doc in it is
-      // otherwise three identical rows in the tray.
-      label: file.webkitRelativePath || file.name,
-      // Folder pick vs file pick, for the tray's leading glyph.
-      isFolder: fromFolder,
-      size: file.size,
-      progress: 0,
-      // Bytes actually sent, and what that works out to as a rate. Both are
-      // absent rather than zero until there is enough evidence: a rate of 0
-      // and "no rate yet" read very differently, and the first few hundred
-      // milliseconds cannot tell them apart.
-      loaded: 0,
-      bytesPerSec: null,
-      etaSec: null,
-      status: 'pending',
-      error: null,
-    }))
+    const jobs = uploadable.map((file, i) => {
+      const relPath = relPathOf(file)
+      // The folder this file actually lands in, which is what the uploader's own
+      // resume key is built from — so the queue entry and the tus fingerprint
+      // refer to the same file in the same place.
+      const destId = dirId.get(dirOf(file)) ?? baseParentId
+      return {
+        // Not crypto.randomUUID(): that is [SecureContext], so it is undefined on
+        // plain HTTP over a LAN address — which is exactly how a self-hosted
+        // server is usually reached. The throw happened before any tray row
+        // existed and no caller passes a .catch, so the upload silently did
+        // nothing at all. The index keeps same-named files distinct, which is the
+        // job the id was actually doing.
+        id: `${batch}:${file.name}:${file.size}:${file.lastModified}:${i}`,
+        // What `loadQueue` keys this file's resume entry under.
+        queueKey: `${file.name}:${file.size}:${file.lastModified}:${destId ?? ''}`,
+        identity: fileIdentity(file),
+        name: file.name,
+        // Show where it is going. A folder pick with three report.doc in it is
+        // otherwise three identical rows in the tray.
+        label: relPath || file.name,
+        // Folder pick vs file pick, for the tray's leading glyph.
+        isFolder: fromFolder,
+        size: file.size,
+        lastModified: file.lastModified,
+        relativePath: relPath,
+        progress: 0,
+        // Bytes actually sent, and what that works out to as a rate. Both are
+        // absent rather than zero until there is enough evidence: a rate of 0
+        // and "no rate yet" read very differently, and the first few hundred
+        // milliseconds cannot tell them apart.
+        loaded: 0,
+        bytesPerSec: null,
+        etaSec: null,
+        status: 'pending',
+        error: null,
+      }
+    })
     setUploads((prev) => [...prev, ...jobs])
+
+    // Record the batch so a page that dies mid-upload can offer to continue.
+    // Entries are dropped the moment a row reaches a terminal state, so only
+    // unfinished work survives to the next visit.
+    addQueueEntries(jobs.map((job) => ({
+      key: job.queueKey,
+      identity: job.identity,
+      name: job.name,
+      size: job.size,
+      lastModified: job.lastModified,
+      relativePath: job.relativePath,
+      baseId: baseParentId,
+      basePath: baseParentPath,
+      isFolder: fromFolder,
+      addedAt: Date.now(),
+    })))
     // Hand each row its own controller before the pool starts, so a click on a
     // queued row's X is honoured even if that file has not begun yet.
     jobs.forEach((job) => uploadControllers.current.set(job.id, new AbortController()))
@@ -596,6 +666,11 @@ export function FileProvider({ children }) {
       onUpdate: ({ index, progress, loaded, confirmed, status, message }) => {
         const id = jobIdAt(index)
         const job = jobs.find((j) => j.id === id)
+        // Done, failed or cancelled: whatever happens next, this row is no
+        // longer something a reload should offer to resume.
+        if (job && status !== 'uploading' && status !== 'pending') {
+          removeQueueEntries([job.queueKey])
+        }
         const bytesPerSec =
           status === 'uploading' && loaded != null ? speed.push(id, loaded, confirmed) : null
         // The remaining time is divided from the acknowledged offset, not the
@@ -654,6 +729,10 @@ export function FileProvider({ children }) {
       speed.forget(job.id)
     })
 
+    // Rows that reached a terminal state cleared their queue entry above;
+    // re-read so the resume banner reflects the batch without a reload.
+    setResumableUploads(loadQueue())
+
     // Finished rows stay. They used to be swept away four seconds later, which
     // meant the tray emptied itself exactly when someone uploading a folder of
     // forty files was trying to check they had all arrived — the last few
@@ -663,6 +742,81 @@ export function FileProvider({ children }) {
   }, [view])
 
   const clearUploads = useCallback(() => setUploads([]), [])
+
+  /**
+   * Continue the uploads a previous visit left unfinished.
+   *
+   * Anything a stored handle can still read comes back without a picker; the
+   * rest the user re-selects. Files over the simple-upload limit then carry on
+   * from the offset the server reports, so a transfer that was cut off resumes
+   * near where it stopped rather than from zero.
+   */
+  const resumeUploads = useCallback(async () => {
+    const entries = loadQueue()
+    if (!entries.length) return
+
+    const recovered = []
+    const missing = []
+    for (const entry of entries) {
+      const file = await recoverFromHandle(entry)
+      if (file) recovered.push({ entry, file })
+      else missing.push(entry)
+    }
+
+    if (missing.length) {
+      const picked = await pickFilesFallback()
+      const byIdentity = new Map(picked.map((file) => [fileIdentity(file), file]))
+      for (const entry of missing) {
+        const file = byIdentity.get(entry.identity)
+        if (file) recovered.push({ entry, file })
+      }
+    }
+
+    if (!recovered.length) {
+      // Nothing came back — the dialog was dismissed, or the files were not in
+      // the pick. The entries stay for another try.
+      setResumableUploads(loadQueue())
+      return
+    }
+
+    // One upload per destination. uploadFiles rebuilds the folder tree from the
+    // remembered relative path — creating a folder that already exists is a
+    // no-op — and the files the handles supplied keep their place in it.
+    const groups = new Map()
+    for (const { entry, file } of recovered) {
+      if (entry.relativePath) {
+        try {
+          Object.defineProperty(file, '__relativePath', {
+            value: entry.relativePath,
+            configurable: true,
+          })
+        } catch {
+          // A locked-down File simply resumes at the base folder.
+        }
+      }
+      const key = `${entry.baseId ?? ''}\u0000${entry.basePath ?? ''}`
+      if (!groups.has(key)) {
+        groups.set(key, { id: entry.baseId ?? null, path: entry.basePath || '', files: [] })
+      }
+      groups.get(key).files.push(file)
+    }
+
+    for (const group of groups.values()) {
+      await uploadFiles(group.files, { id: group.id, path: group.path })
+    }
+
+    setResumableUploads(loadQueue())
+  }, [uploadFiles])
+
+  const discardResumableUploads = useCallback(async () => {
+    const entries = loadQueue()
+    clearQueue()
+    setResumableUploads([])
+    // A stored handle is only meaningful to the entry it was kept for.
+    for (const entry of entries) {
+      if (entry.identity) await deleteHandle(entry.identity)
+    }
+  }, [])
 
   /**
    * Stop one row's upload without touching the rest of the batch.
@@ -703,12 +857,19 @@ export function FileProvider({ children }) {
           : `Moved ${list.length} item${list.length > 1 ? 's' : ''} to trash`
       )
       setSelected(new Set())
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to delete'))
       throw err
+    } finally {
+      // Reload whatever folder is on screen *now*, not the one this call
+      // started in. Bound to the old view, deleting an item and then
+      // navigating left the new folder showing the old one's contents — the
+      // address bar moved and the list did not. It also has to run when a
+      // batch fails part-way, or the items that did succeed stay on screen
+      // until a manual refresh.
+      await reloadUsageRef.current()
     }
-  }, [view.scope, reloadUsage])
+  }, [view.scope])
 
   const restoreItems = useCallback(async (ids) => {
     const list = Array.from(ids || [])
@@ -717,22 +878,24 @@ export function FileProvider({ children }) {
       for (const id of list) await fileApi.restore(id)
       toast.success(`Restored ${list.length} item${list.length > 1 ? 's' : ''}`)
       setSelected(new Set())
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to restore'))
       throw err
+    } finally {
+      await reloadUsageRef.current()
     }
-  }, [reloadUsage])
+  }, [])
 
   const emptyTrash = useCallback(async () => {
     try {
       const response = await fileApi.emptyTrash()
       toast.success(`Emptied trash (${response.data.removed} rows)`)
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to empty trash'))
+    } finally {
+      await reloadUsageRef.current()
     }
-  }, [reloadUsage])
+  }, [])
 
   const renameItem = useCallback(async (id, name) => {
     const trimmed = (name || '').trim()
@@ -740,12 +903,13 @@ export function FileProvider({ children }) {
     try {
       await fileApi.rename(id, trimmed)
       toast.success('Renamed')
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to rename'))
       throw err
+    } finally {
+      await reloadUsageRef.current()
     }
-  }, [reloadUsage])
+  }, [])
 
   const moveItems = useCallback(async (ids, destination) => {
     const list = Array.from(ids || [])
@@ -754,12 +918,13 @@ export function FileProvider({ children }) {
       for (const id of list) await fileApi.move(id, destination)
       toast.success(`Moved ${list.length} item${list.length > 1 ? 's' : ''}`)
       setSelected(new Set())
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to move'))
       throw err
+    } finally {
+      await reloadUsageRef.current()
     }
-  }, [reloadUsage])
+  }, [])
 
   const copyItems = useCallback(async (ids, destination) => {
     const list = Array.from(ids || [])
@@ -767,12 +932,13 @@ export function FileProvider({ children }) {
     try {
       for (const id of list) await fileApi.copy(id, destination)
       toast.success(`Copied ${list.length} item${list.length > 1 ? 's' : ''}`)
-      await reloadUsage()
     } catch (err) {
       toast.error(apiError(err, 'Failed to copy'))
       throw err
+    } finally {
+      await reloadUsageRef.current()
     }
-  }, [reloadUsage])
+  }, [])
 
 
   // ---------------------------------------------------------------- clipboard
@@ -869,6 +1035,9 @@ export function FileProvider({ children }) {
     uploads,
     clearUploads,
     cancelUpload,
+    resumableUploads,
+    resumeUploads,
+    discardResumableUploads,
     searchQuery,
     setSearchQuery,
     openFolder,

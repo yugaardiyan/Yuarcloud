@@ -2,12 +2,16 @@ import { X, CheckCircle, AlertCircle, XCircle, FolderUp, FileUp } from 'lucide-r
 import { useEffect, useRef } from 'react'
 import { useFiles } from '../context/FileContext'
 import { useWakeLock } from '../hooks/useWakeLock'
+import { useUploadGuard } from '../hooks/useUploadGuard'
 import { formatBytes } from '../utils/helpers'
 import { formatRate, formatEta } from '../utils/uploadSpeed'
 
 /** Floating panel showing in-flight uploads with per-file progress. */
 export default function UploadTray() {
-  const { uploads, clearUploads, cancelUpload } = useFiles()
+  const {
+    uploads, clearUploads, cancelUpload,
+    resumableUploads, resumeUploads, discardResumableUploads,
+  } = useFiles()
 
   // The tray and the toasts share the same bottom-right corner, so a toast
   // that fires while the tray is open would paint over it. Measuring the tray
@@ -35,7 +39,7 @@ export default function UploadTray() {
       ro.disconnect()
       document.documentElement.style.removeProperty('--upload-tray-h')
     }
-  }, [uploads.length])
+  }, [uploads.length, resumableUploads.length])
 
   // A phone that dims its screen suspends the tab and freezes the upload; hold
   // the screen on for as long as any row is still moving. Must run before the
@@ -43,7 +47,11 @@ export default function UploadTray() {
   const uploading = uploads.some((u) => u.status === 'uploading' || u.status === 'pending')
   useWakeLock(uploading)
 
-  if (!uploads.length) return null
+  // Closing the tab mid-upload ends every request, so ask first. Same place as
+  // the wake lock, and for the same reason: this must be unconditional.
+  useUploadGuard(uploading)
+
+  if (!uploads.length && !resumableUploads.length) return null
 
   const active = uploads.filter((u) => u.status === 'uploading' || u.status === 'pending')
   const failed = uploads.filter((u) => u.status === 'error')
@@ -82,13 +90,39 @@ export default function UploadTray() {
     <div className="upload-tray" ref={trayRef} role="region" aria-label="Uploads">
       <div className="upload-tray-header">
         <span>{heading()}</span>
-        {/* `.icon-close`, not `.btn-icon.btn-sm`: those carry 8px and 12px
-            padding, which rendered this as a 39x27 oval next to a row of
-            circular Xs elsewhere in the app. */}
-        <button className="icon-close" onClick={clearUploads} aria-label="Dismiss">
-          <X size={15} />
-        </button>
+        {/* Only rows are dismissible here. With nothing but the resume prompt
+            left, the X would clear an already-empty list and appear dead; the
+            prompt's own Discard is the way out of that state. */}
+        {uploads.length > 0 && (
+          <button className="icon-close" onClick={clearUploads} aria-label="Dismiss">
+            <X size={15} />
+          </button>
+        )}
       </div>
+
+      {/* Shown only between batches: a previous visit ended with files still on
+          the way. "Resume" re-acquires them — from a kept handle where possible,
+          otherwise by asking — and continues from the server's offset. */}
+      {resumableUploads.length > 0 && !uploading && (
+        <div className="upload-resume">
+          <div className="upload-resume-text">
+            {resumableUploads.length === 1
+              ? '1 upload did not finish'
+              : `${resumableUploads.length} uploads did not finish`}
+            <span className="upload-resume-hint">
+              Resume to continue {resumableUploads.length === 1 ? 'it' : 'them'} where {resumableUploads.length === 1 ? 'it' : 'they'} stopped.
+            </span>
+          </div>
+          <div className="upload-resume-actions">
+            <button type="button" className="btn btn-primary btn-sm btn-pill" onClick={resumeUploads}>
+              Resume
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm btn-pill" onClick={discardResumableUploads}>
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="upload-tray-body">
         {uploads.map((job) => (

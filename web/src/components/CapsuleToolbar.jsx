@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../context/AuthContext'
 import { useFiles } from '../context/FileContext'
 import { fireAndForget } from '../utils/fireAndForget'
+import { pickFilesWithHandles } from '../utils/filePicker'
 import PromptModal from './PromptModal'
 import ConfirmModal from './ConfirmModal'
 
@@ -140,6 +141,19 @@ export default function CapsuleToolbar() {
 
   const fireSettingsAction = (action) => {
     window.dispatchEvent(new CustomEvent('yuarcloud:settings-action', { detail: { action } }))
+  }
+
+  // "Upload files" goes through the File System Access API where it exists, so
+  // the chosen files can be remembered and resumed after a reload. Without it
+  // (Firefox, Safari, an insecure origin) the plain input does the same job.
+  const openFilePicker = async () => {
+    const result = await pickFilesWithHandles()
+    if (result.unsupported) {
+      fileInputRef.current?.click()
+      return
+    }
+    if (result.cancelled || !result.files?.length) return
+    fireAndForget(uploadFiles(result.files))
   }
 
   const handlePickFiles = (e) => {
@@ -459,7 +473,7 @@ export default function CapsuleToolbar() {
                   New folder
                 </button>
                 <div className="capsule-menu-divider" />
-                <button className="capsule-menu-item" role="menuitem" onClick={() => fileInputRef.current?.click()}>
+                <button className="capsule-menu-item" role="menuitem" onClick={() => { setMenu(null); openFilePicker() }}>
                   Upload files
                 </button>
                 <button className="capsule-menu-item" role="menuitem" onClick={() => folderInputRef.current?.click()}>

@@ -2360,6 +2360,37 @@ input.input[type='number'] {
   background: var(--bg-hover);
 }
 
+/* The resume prompt. Sits above the rows and reads as a question, not a
+ * failure: it is only ever shown when an earlier visit ended mid-upload. */
+.upload-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-selected);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.upload-resume-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.upload-resume-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.upload-resume-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* --- Toasts ------------------------------------------------------------- */
 /*
  * Above the status bar, on the right, where the storage figure is — so a

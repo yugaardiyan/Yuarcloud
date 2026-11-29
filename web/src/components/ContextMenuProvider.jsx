@@ -7,6 +7,7 @@ import PromptModal from './PromptModal'
 import ConfirmModal from './ConfirmModal'
 import { claimKeyboard, keyboardIsOwned, isTypingTarget } from '../utils/keyboardOwner'
 import { fireAndForget } from '../utils/fireAndForget'
+import { pickFilesWithHandles } from '../utils/filePicker'
 import { stemLength } from '../utils/fileType'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 
@@ -179,7 +180,7 @@ export default function ContextMenuProvider({ children }) {
           setNewFolderOpen(true)
           break
         case 'upload-file':
-          fileInputRef.current?.click()
+          openFilePicker()
           break
         case 'upload-folder':
           folderInputRef.current?.click()
@@ -401,6 +402,19 @@ export default function ContextMenuProvider({ children }) {
     window.addEventListener('yuar:share', onShare)
     return () => window.removeEventListener('yuar:share', onShare)
   }, [rawItems])
+
+  // Same choice as the toolbar's: keep the file handle when the browser can, so
+  // a large upload survives a reload, and fall back to the plain input when it
+  // cannot.
+  const openFilePicker = async () => {
+    const result = await pickFilesWithHandles()
+    if (result.unsupported) {
+      fileInputRef.current?.click()
+      return
+    }
+    if (result.cancelled || !result.files?.length) return
+    fireAndForget(uploadFiles(result.files))
+  }
 
   const handlePickFiles = (e) => {
     const picked = Array.from(e.target.files || [])
