@@ -84,14 +84,24 @@ export default function useSwipe({ enabled, onPrev, onNext, threshold = 70 }) {
     if (!s.moved) {
       // Decide once, on the first real movement, so a later wobble cannot
       // turn a horizontal page into a vertical scroll.
-      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
-      if (Math.abs(dx) <= Math.abs(dy)) {
+      const adx = Math.abs(dx)
+      const ady = Math.abs(dy)
+      if (adx < 6 && ady < 6) return
+      if (adx > ady) {
+        s.moved = true
+        setDragging(true)
+        capture(e.currentTarget, e.pointerId, true)
+      } else if (ady > 14) {
+        // Clearly vertical: leave the gesture to the browser.
         start.current = null
         return
+      } else {
+        // A finger swipe usually opens with a few pixels of vertical drift.
+        // Dropping the gesture on that first wobble (the old behaviour) made
+        // a natural diagonal swipe do nothing on a phone. Wait until the
+        // direction is unambiguous instead.
+        return
       }
-      s.moved = true
-      setDragging(true)
-      capture(e.currentTarget, e.pointerId, true)
     }
 
     // Recorded on the session, not just rendered: finish() reads this back to
