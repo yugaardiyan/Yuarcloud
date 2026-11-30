@@ -4,7 +4,7 @@ import {
   Search, X, Download, Copy, Scissors, Share2,
 } from 'lucide-react'
 import {
-  MyCloudGlyph, NewFolderGlyph, AddUserGlyph, SaveConfigGlyph, ReloadGlyph, TrashGlyph, GridGlyph, ListGlyph,
+  MyCloudGlyph, NewFolderGlyph, AddUserGlyph, SaveConfigGlyph, ReloadGlyph, TrashGlyph,
 } from './icons'
 import { useAuth } from '../context/AuthContext'
 import { useFiles } from '../context/FileContext'
@@ -17,14 +17,14 @@ import ConfirmModal from './ConfirmModal'
  * The entire primary navigation lives in one pill.
  *
  * Left to right: search (expands to fill the pill), drive, trash,
- * view mode, account, and a highlighted create button on the far right.
+ * account, and a highlighted create button on the far right.
  */
 export default function CapsuleToolbar() {
   const navigate = useNavigate()
   const location = useLocation()
   const { user, isAdmin, logout } = useAuth()
   const {
-    view, viewMode, setViewMode,
+    view,
     searchQuery, setSearchQuery, showSearch, showDrive, showTrash,
     createFolder, uploadFiles, items, emptyTrash, loading,
     exitSelectMode, selected, rawItems,
@@ -172,13 +172,13 @@ export default function CapsuleToolbar() {
 
   // ---- marked-file actions ------------------------------------------------
   //
-  // Once more than one file is marked the four right-hand slots stop being
-  // navigation and become the batch actions: Download, Copy, Cut and Move to
-  // trash. A single marked item needs none of this — its own ⋯ button already
-  // carries the per-item actions — so the pill only switches for a batch.
-  // Each action takes over the exact slot (and therefore the position) of
-  // New folder, Account, view toggle and Trash, so nothing shifts under the
-  // pointer; dropping back to one item (or none) restores the original pill.
+  // Once more than one file is marked the navigation slots become the batch
+  // actions: Share, Move to trash, Cut, Copy and Download. A single marked
+  // item needs none of this — its own ⋯ button already carries the per-item
+  // actions — so the pill only switches for a batch. Each action takes over
+  // the exact slot (and therefore the position) of Search, My Cloud, Trash,
+  // Account and Create, so nothing shifts under the pointer; dropping back
+  // to one item (or none) restores the original pill.
   const markedIds = Array.from(selected)
   const marking = markedIds.length > 1 && view.scope !== 'trash'
 
@@ -213,15 +213,6 @@ export default function CapsuleToolbar() {
         scroller so their dropdown menus are never clipped.
       */}
       <div className={`capsule-row ${searchOpen ? 'capsule-collapsed' : ''}`}>
-        <button
-          className="capsule-btn"
-          onClick={openSearch}
-          title="Search ( / )"
-          aria-label="Search"
-        >
-          <Search size={19} />
-        </button>
-
         {marking ? (
           <button
             className="capsule-btn capsule-btn-primary"
@@ -234,17 +225,13 @@ export default function CapsuleToolbar() {
         ) : (
           <button
             className="capsule-btn"
-            data-active={driveTabActive || undefined}
-            onClick={() => go(() => gotoDrive(showDrive))}
-            title="My Cloud"
-            aria-label="My Cloud"
-            aria-pressed={driveTabActive}
+            onClick={openSearch}
+            title="Search ( / )"
+            aria-label="Search"
           >
-            <MyCloudGlyph />
+            <Search size={19} />
           </button>
         )}
-
-
 
         {marking ? (
           <button
@@ -258,13 +245,13 @@ export default function CapsuleToolbar() {
         ) : (
           <button
             className="capsule-btn"
-            data-active={view.scope === 'trash' || undefined}
-            onClick={() => go(() => gotoDrive(showTrash))}
-            title="Trash"
-            aria-label="Trash"
-            aria-pressed={view.scope === 'trash'}
+            data-active={driveTabActive || undefined}
+            onClick={() => go(() => gotoDrive(showDrive))}
+            title="My Cloud"
+            aria-label="My Cloud"
+            aria-pressed={driveTabActive}
           >
-            <TrashGlyph />
+            <MyCloudGlyph />
           </button>
         )}
 
@@ -280,11 +267,13 @@ export default function CapsuleToolbar() {
         ) : (
           <button
             className="capsule-btn"
-            onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}
-            title={`Switch to ${viewMode === 'grid' ? 'list' : 'grid'} view (${viewMode === 'grid' ? '⌘2' : '⌘1'})`}
-            aria-label={`Switch to ${viewMode === 'grid' ? 'list' : 'grid'} view`}
+            data-active={view.scope === 'trash' || undefined}
+            onClick={() => go(() => gotoDrive(showTrash))}
+            title="Trash"
+            aria-label="Trash"
+            aria-pressed={view.scope === 'trash'}
           >
-            {viewMode === 'grid' ? <ListGlyph /> : <GridGlyph />}
+            <TrashGlyph />
           </button>
         )}
       </div>

@@ -132,12 +132,6 @@ export function FileProvider({ children }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
 
-  const [viewMode, setViewModeState] = useState(() => localStorage.getItem('viewMode') || 'grid')
-  const setViewMode = useCallback((mode) => {
-    localStorage.setItem('viewMode', mode)
-    setViewModeState(mode)
-  }, [])
-
   const [selected, setSelected] = useState(() => new Set())
   // When true, a plain tap/click toggles selection instead of activating the
   // item. Started from the context menu's "Select" entry so a phone user can
@@ -1013,8 +1007,6 @@ export function FileProvider({ children }) {
     parentFolder,
     loading,
     error,
-    viewMode,
-    setViewMode,
     selected,
     selectedItems,
     selectMode,

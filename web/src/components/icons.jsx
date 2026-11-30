@@ -96,29 +96,7 @@ export function TrashGlyph({ size = 19 }) {
   )
 }
 
-/** Grid view: nine dots. */
-export function GridGlyph({ size = 19 }) {
-  return (
-    <svg {...attrs(size, { strokeLinejoin: 'round' })}>
-      <path d="M12 6.826A.913.913 0 1 0 12 5a.913.913 0 0 0 0 1.826m6.088 0a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826m-12.176 0a.913.913 0 1 0 0-1.826a.913.913 0 0 0 0 1.826M12 12.913a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826m6.088 0a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826m-12.176 0a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826M12 19a.913.913 0 1 0 0-1.826A.913.913 0 0 0 12 19m6.088 0a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826M5.912 19a.913.913 0 1 0 0-1.826.913.913 0 0 0 0 1.826" />
-    </svg>
-  )
-}
 
-/**
- * List view: three rules.
- *
- * A miter limit instead of a join, matching the artwork. It makes no visible
- * difference here — three straight segments never form a corner — but it is
- * kept so the file matches what it was drawn from.
- */
-export function ListGlyph({ size = 19 }) {
-  return (
-    <svg {...attrs(size, { strokeMiterlimit: 10 })}>
-      <path d="M4.5 12h15m-15 5.77h15M4.5 6.23h15" />
-    </svg>
-  )
-}
 
 /**
  * Reload: a half-arc with an arrowhead at each end, the familiar circular

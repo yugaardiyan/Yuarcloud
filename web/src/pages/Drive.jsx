@@ -1,6 +1,5 @@
 import React, { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import FileGrid from '../components/FileGrid'
 import FileList from '../components/FileList'
 import ConfirmModal from '../components/ConfirmModal'
 import PreviewModal from '../components/PreviewModal'
@@ -27,7 +26,7 @@ function Drive() {
   const phone = useMediaQuery('(max-width: 560px)')
 
   const {
-    items, view, loading, error, viewMode, setViewMode,
+    items, view, loading, error,
     refresh, removeItems, renameItem, downloadItem, clearSelection, selected,
     selectMode, exitSelectMode,
   } = files
@@ -257,16 +256,11 @@ function Drive() {
       }
 
       if (e.key === 'Escape') clearSelection()
-
-      if (e.metaKey || e.ctrlKey) {
-        if (e.key === '1') { e.preventDefault(); setViewMode('grid') }
-        if (e.key === '2') { e.preventDefault(); setViewMode('list') }
-      }
     }
 
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [selected, items, view.scope, removeItems, renameItem, openPreview, enterFolder, clearSelection, setViewMode, askDelete])
+  }, [selected, items, view.scope, removeItems, renameItem, openPreview, enterFolder, clearSelection, askDelete])
 
   // ---------------------------------------------------------------- drag & drop
 
@@ -436,7 +430,7 @@ function Drive() {
       <div className="drive-shell">
         <div
           ref={contentRef}
-          className={`drive-content${viewMode === 'list' ? ' is-list' : ''}`}
+          className="drive-content is-list"
           style={{
             transition: 'opacity 140ms ease',
             // Dim rather than blank out, so a quick switch reads as a refresh
@@ -469,8 +463,6 @@ function Drive() {
                 <RefreshCw size={16} /> Try again
               </button>
             </div>
-          ) : viewMode === 'grid' ? (
-            <FileGrid onOpen={enterFolder} onDownload={downloadItem} onFile={openPreview} />
           ) : (
             <FileList onOpen={enterFolder} onDownload={downloadItem} onFile={openPreview} />
           )}
