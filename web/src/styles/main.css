@@ -4878,6 +4878,21 @@ input.input[type='number'] {
   justify-content: center;
 }
 
+/* On a phone the header has no room for the word next to the icon, and the
+   download arrow is unmistakable on its own. Square the button like the close
+   action so the two read as a matching pair. */
+@media (max-width: 560px) {
+  .preview-action:not(.preview-action-close) {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .preview-action:not(.preview-action-close) span {
+    display: none;
+  }
+}
+
 .preview-body {
   position: relative;
   flex: 1;

@@ -296,7 +296,7 @@ export default function PreviewModal({
                 </div>
               )}
 
-              <button className="preview-action" onClick={() => onDownload(item)} title="Download">
+              <button className="preview-action" onClick={() => onDownload(item)} title="Download" aria-label="Download">
                 <Download size={16} />
                 <span>Download</span>
               </button>
