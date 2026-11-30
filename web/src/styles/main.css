@@ -2274,6 +2274,10 @@ input.input[type='number'] {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* Shares the row's vertical midpoint with the progress bar and the X, so the
+     glyph sits centred between the name and the status line rather than at the
+     top of the row. */
+  align-self: center;
   color: var(--text-tertiary);
 }
 
