@@ -4203,7 +4203,11 @@ input.input[type='number'] {
 .capsule-menu-divider {
   height: 1px;
   background: var(--border-color);
-  margin: 4px 0;
+  /* Same rule as the account head's inset divider: 9px in from the menu's
+     content edge, softened to 70%. Keep the 4px vertical margin so the Create
+     and Account menus stay the same height (see the grid note below). */
+  margin: 4px 9px;
+  opacity: 0.7;
 }
 
 /* Name sits above the items, separated by a thin inset rule — full-bleed
