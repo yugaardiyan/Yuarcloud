@@ -4948,6 +4948,20 @@ input.input[type='number'] {
   transition: transform 90ms ease-out;
 }
 
+/* The outgoing picture during a page slide. Absolute so it can travel beside
+   the incoming one instead of being replaced in place; inset plus auto margins
+   centre it exactly like the flex child it duplicates. */
+.preview-image-ghost {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+
+.preview-image-stage.is-sliding .preview-image {
+  will-change: transform;
+}
+
 .preview-audio {
   flex: 1;
   /* A nowrap title has a huge min-content width, and a flex item defaults to

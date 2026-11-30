@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import useSwipe from './useSwipe'
 
 /**
@@ -23,11 +23,25 @@ import useSwipe from './useSwipe'
 const MIN_ZOOM = 0.1
 const MAX_ZOOM = 12
 
+// A page slide runs long enough to read as motion and short enough that the
+// next swipe still feels immediate.
+const SLIDE_MS = 240
+const SLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
+const SLIDE_TRANSITION = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`
+
 export default function ImageViewer({ src, alt, canPage, onPage }) {
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
+
+  // The page currently sliding between two pictures, or null when settled.
+  const [slide, setSlide] = useState(null)
+
+  const stageRef = useRef(null)
+  // The last rendered drag offset. useSwipe clears its own dx before calling
+  // onNext, so the slide needs a copy of where the picture actually was.
+  const swipeDx = useRef(0)
 
   const panning = useRef(false)
   const last = useRef({ x: 0, y: 0 })
@@ -63,15 +77,44 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
     if (next <= 1) setPan({ x: 0, y: 0 })
   }, [zoom, clamp])
 
-  const onPagePrev = useCallback(() => onPage?.(-1), [onPage])
-  const onPageNext = useCallback(() => onPage?.(1), [onPage])
+  // Slide the outgoing picture out and the incoming one in. The parent swaps
+  // `src` as soon as onPage runs, so the old source is kept here for the
+  // duration of the transition. Without it the old picture vanished in place
+  // and the new one animated from the drag offset — backwards, and abrupt.
+  const page = useCallback((dir) => {
+    const width = stageRef.current?.clientWidth || window.innerWidth || 1
+    setSlide({ from: src, dir, width, startX: swipeDx.current, scale: zoom, phase: 'start' })
+    onPage?.(dir)
+  }, [src, onPage, zoom])
+
+  const onPagePrev = useCallback(() => page(-1), [page])
+  const onPageNext = useCallback(() => page(1), [page])
 
   const swipe = useSwipe({
-    // A second finger means pinch, never a swipe.
-    enabled: !!canPage && zoom <= 1 && !failed && pointers.current.size < 2,
+    // A second finger means pinch, never a swipe. While a page is sliding the
+    // next picture is still moving into place, so do not start another one.
+    enabled: !!canPage && zoom <= 1 && !failed && !slide && pointers.current.size < 2,
     onPrev: onPagePrev,
     onNext: onPageNext,
   })
+
+  swipeDx.current = swipe.dx
+
+  // Force the browser to compute the "off to the side" start position before
+  // switching to the settle state. Without the reflow both styles collapse into
+  // one paint and the picture jumps instead of sliding.
+  useLayoutEffect(() => {
+    if (slide?.phase !== 'start') return
+    void stageRef.current?.offsetWidth
+    setSlide((s) => (s && s.phase === 'start' ? { ...s, phase: 'settle' } : s))
+  }, [slide])
+
+  // Retire the slide once it has finished playing.
+  useEffect(() => {
+    if (slide?.phase !== 'settle') return
+    const id = setTimeout(() => setSlide(null), SLIDE_MS + 40)
+    return () => clearTimeout(id)
+  }, [slide])
 
   const capture = (el, id, on) => {
     try {
@@ -173,13 +216,32 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
     panning.current = false
   }
 
+  // Both pictures translate by exactly one stage width over the same interval,
+  // so they stay edge to edge: the old one leaves in the gesture's direction
+  // while the new one follows in from the opposite side.
+  const slideStyles = slide && {
+    incoming: {
+      transform: slide.phase === 'start'
+        ? `translate3d(${slide.dir === 1 ? slide.width + slide.startX : -slide.width + slide.startX}px, 0, 0)`
+        : 'translate3d(0, 0, 0)',
+      transition: slide.phase === 'start' ? 'none' : SLIDE_TRANSITION,
+    },
+    outgoing: {
+      transform: slide.phase === 'start'
+        ? `translate3d(${slide.startX}px, 0, 0) scale(${slide.scale})`
+        : `translate3d(${slide.dir === 1 ? -slide.width : slide.width}px, 0, 0) scale(${slide.scale})`,
+      transition: slide.phase === 'start' ? 'none' : SLIDE_TRANSITION,
+    },
+  }
+
   if (failed) {
     return <div className="preview-fallback">This image could not be decoded by the browser.</div>
   }
 
   return (
     <div
-      className={`preview-image-stage ${swipe.active ? 'is-swiping' : ''} ${zoom > 1 ? 'is-zoomed' : ''}`}
+      ref={stageRef}
+      className={`preview-image-stage ${swipe.active ? 'is-swiping' : ''} ${slide ? 'is-sliding' : ''} ${zoom > 1 ? 'is-zoomed' : ''}`}
       onWheel={onWheel}
       onDoubleClick={reset}
       onPointerDown={onPointerDown}
@@ -188,15 +250,31 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
       onPointerCancel={(e) => endPointer(e, true)}
       onClickCapture={swipe.swipeProps.onClickCapture}
     >
-      {!loaded && <div className="preview-loading">Loading…</div>}
+      {/* The old picture only exists while a page is sliding, so the gesture
+          finishes with a real carousel instead of a swap in place. */}
+      {slide && (
+        <img
+          className="preview-image preview-image-ghost"
+          src={slide.from}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          style={slideStyles.outgoing}
+        />
+      )}
+      {!loaded && !slide && <div className="preview-loading">Loading…</div>}
       <img
         className="preview-image"
         src={src}
         alt={alt || ''}
         draggable={false}
         style={{
-          transform: `translate3d(${pan.x + swipe.dx}px, ${pan.y}px, 0) scale(${zoom})`,
-          transition: swipe.active ? 'none' : undefined,
+          transform: slideStyles
+            ? slideStyles.incoming.transform
+            : `translate3d(${pan.x + swipe.dx}px, ${pan.y}px, 0) scale(${zoom})`,
+          transition: slideStyles
+            ? slideStyles.incoming.transition
+            : swipe.active ? 'none' : undefined,
         }}
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
