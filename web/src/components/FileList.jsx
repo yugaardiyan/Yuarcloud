@@ -6,6 +6,7 @@ import { formatBytes, formatDate } from '../utils/helpers'
 import { FileIcon, iconClassFor } from './FileIcon'
 import FileMenuButton from './FileMenuButton'
 import { useDragMove } from '../hooks/useDragMove'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import EmptyState from './EmptyState'
 
 /** Where a dragged name column is remembered between visits. */
@@ -30,6 +31,11 @@ function FileList({ onOpen, onDownload, onFile }) {
   const { openMenu } = useContextMenu()
   const listRef = useRef(null)
   const { itemProps } = useDragMove()
+
+  // Touch and the phone layout have no double-click, so one tap opens the item
+  // instead of merely selecting it. Selection is still reachable from the ⋯
+  // menu's "Select", which puts the list into select mode.
+  const tapToOpen = useMediaQuery('(hover: none), (max-width: 560px)')
 
   // null until the user drags, so the column starts on the responsive behaviour
   // and only pins itself once there is a width of theirs to honour.
@@ -229,10 +235,18 @@ function FileList({ onOpen, onDownload, onFile }) {
                 select(item.id, { additive: true })
                 return
               }
+              // A touch tap is the whole gesture: open, don't just mark.
+              if (tapToOpen) {
+                activate(item)
+                return
+              }
               select(item.id, { additive: e.metaKey || e.ctrlKey, range: e.shiftKey })
             }}
             onDoubleClick={(e) => {
               e.preventDefault()
+              // The first tap already opened it on touch; there is no second
+              // click to pair with.
+              if (tapToOpen) return
               if (selectMode) select(item.id, { additive: true }); else activate(item)
             }}
             onContextMenu={(e) => {
