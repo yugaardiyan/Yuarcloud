@@ -5312,16 +5312,16 @@ input.input[type='number'] {
 /* --- Drag to page ------------------------------------------------------- */
 /* Images and video can be dragged sideways to move within their series. The
    content follows the pointer while it travels so the gesture feels attached
-   to the picture rather than to the window, and dims slightly to read as
-   "letting go of this one, reaching for the next". */
+   to the picture rather than to the window. */
 .preview-image-stage.is-swiping,
 .preview-video-stage.is-swiping {
   cursor: grabbing;
 }
 
-.preview-image-stage.is-swiping .preview-image,
+/* Only the video dims: its stage is black, so the fade darkens. The image
+   stage sits on the light page, where the same opacity washed the picture out
+   instead of settling it. */
 .preview-video-stage.is-swiping .preview-video {
-  /* Slight fade so the motion does not feel like the image is being torn. */
   opacity: 0.82;
 }
 
