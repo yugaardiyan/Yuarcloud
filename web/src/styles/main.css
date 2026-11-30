@@ -5451,3 +5451,122 @@ input.input[type='number'] {
 .share-state-text.is-error {
   color: var(--accent-danger);
 }
+
+/* --- Touch feedback ------------------------------------------------------
+   A touch screen has no pointer to hover with, and the browsers keep :hover
+   latched on the last-tapped element until something else is tapped. These
+   rules turn the hover tint into a press tint: it appears while the finger is
+   down (:active) and is gone when the finger lifts. Only elements that stay
+   on screen after a tap need this — menus and dialogs unmount before a stuck
+   hover could be seen. */
+@media (hover: none) {
+  .file-item:active {
+    background: var(--bg-hover);
+  }
+
+  .file-item.selected:active {
+    background: var(--bg-selected-hover);
+  }
+
+  .file-menu-btn:active {
+    color: var(--text-primary);
+  }
+
+  .capsule-btn:active {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .capsule-btn[data-active]:active {
+    background: color-mix(in srgb, var(--accent-primary-light) 80%, var(--accent-primary));
+    color: var(--accent-primary);
+  }
+
+  .capsule-btn-primary:active {
+    background: var(--accent-primary-hover);
+    color: #fff;
+  }
+
+  .capsule-btn-danger:active:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-danger) 85%, #000);
+    color: #fff;
+  }
+
+  .brand:active {
+    box-shadow: var(--shadow-md);
+  }
+
+  .sort-header:hover {
+    color: var(--text-tertiary);
+  }
+
+  .sort-header:active {
+    color: var(--text-primary);
+  }
+
+  .status-nav-btn:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  .status-nav-btn:active:not(:disabled) {
+    color: var(--accent-primary);
+  }
+
+  .breadcrumb-item:hover {
+    -webkit-text-stroke: 0;
+  }
+
+  .breadcrumb-item:not(:last-child):hover {
+    color: var(--text-secondary);
+  }
+
+  .breadcrumb-item:last-child:hover {
+    color: var(--text-primary);
+  }
+
+  .breadcrumb-item:active {
+    color: var(--accent-primary);
+    -webkit-text-stroke: 0.4px currentColor;
+  }
+
+  .capsule-search-clear:hover {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .capsule-search-clear:active {
+    background: var(--border-color);
+    color: var(--text-primary);
+  }
+
+  .upload-row-cancel:hover {
+    background: none;
+    color: var(--text-tertiary);
+  }
+
+  .upload-row-cancel:active {
+    background: var(--bg-hover);
+    color: var(--accent-danger);
+  }
+
+  .preview-action:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .preview-action:active {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .preview-nav:hover:not(:disabled) {
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .preview-nav:active:not(:disabled) {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+}
