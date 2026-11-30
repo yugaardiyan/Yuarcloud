@@ -202,7 +202,6 @@ export default function PreviewModal({
     const group = previewGroupOf(item)
     if (!group) return null
     return {
-      label: GROUP_LABEL[group],
       // Tooltips read "Next image", not "Next images".
       singular: SINGULAR_GROUP_LABEL[group] || GROUP_LABEL[group],
       total: items.length,
@@ -210,7 +209,9 @@ export default function PreviewModal({
     }
   }, [items, position, item])
 
-  const seriesLabel = series ? `${series.label} ${series.at} of ${series.total}` : null
+  // Just the position, not "Music 3 of 6": the kind is already named at the
+  // front of the line ("Audio", "Image"), so the group word only repeated it.
+  const seriesLabel = series ? `${series.at} of ${series.total}` : null
 
   // The signed-in viewer waits for the short-lived preview token because the
   // session token must not travel in a src attribute. A caller that already
