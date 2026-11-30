@@ -2213,6 +2213,7 @@ input.input[type='number'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border-color);
   font-size: 12px;
@@ -2221,16 +2222,45 @@ input.input[type='number'] {
   flex-shrink: 0;
 }
 
+/* The title is the only thing between the header's edges, so a long one — a
+   finished batch spells out its counts — has to be the part that gives. */
+.upload-tray-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Minimize and dismiss, side by side. They share `.icon-close`, so without a
+   smaller gap between them the 28px circles read as one wide target. */
+.upload-tray-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* Folded to its title bar: the rows and the resume prompt step aside, and the
+   rule under the header would be left pointing at nothing. */
+.upload-tray.is-minimized .upload-tray-body,
+.upload-tray.is-minimized .upload-resume {
+  display: none;
+}
+
+.upload-tray.is-minimized .upload-tray-header {
+  border-bottom: none;
+}
+
 .upload-tray-body {
   overflow-y: auto;
-  padding: 4px 12px 10px;
+  padding: 2px 12px 2px;
 }
 
 .upload-row {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 0;
+  padding: 3px 0;
 }
 
 .upload-row + .upload-row {
@@ -2265,14 +2295,19 @@ input.input[type='number'] {
   gap: 8px;
 }
 
+/* The name/size line and the status line are given the same line box height so
+   the progress bar between them has equal space above and below, which also
+   lands it on the row's vertical midpoint. */
 .upload-row-name {
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 15px;
   min-width: 0;
 }
 
 .upload-row-size {
   font-size: 11px;
+  line-height: 15px;
   color: var(--text-tertiary);
   flex-shrink: 0;
 }
@@ -2282,7 +2317,7 @@ input.input[type='number'] {
   background: var(--bg-tertiary);
   border-radius: var(--radius-full);
   overflow: hidden;
-  margin: 6px 0 4px;
+  margin: 2px 0;
 }
 
 .upload-bar-fill {
@@ -2297,7 +2332,8 @@ input.input[type='number'] {
 .upload-bar-fill.cancelled { background: var(--text-tertiary); }
 
 .upload-row-status {
-  font-size: 11px;
+  font-size: 10px;
+  line-height: 15px;
   color: var(--text-tertiary);
 }
 
@@ -3742,7 +3778,7 @@ input.input[type='number'] {
   display: flex;
   align-items: baseline;
   font-weight: 700;
-  font-size: 15.5px;
+  font-size: 17px;
   letter-spacing: -0.3px;
   /* The "Y" glyph carries built-in left side bearing, which reads as extra
      space at these gaps. Pull the word in to compensate. */
@@ -4238,7 +4274,7 @@ input.input[type='number'] {
     width: var(--brand-mark);
     height: var(--brand-mark);
   }
-  .brand-name { font-size: clamp(13px, 3.8vw, 15.5px); }
+  .brand-name { font-size: clamp(14px, 4vw, 17px); }
 
   /* The pill keeps its shape as it shrinks: its height is derived from the
      same fluid button, so the padding stays even at every width. The row no

@@ -687,7 +687,7 @@ const set = (key) => (e) => {
 }
 
 function ChunkedConfigTab({ config }) {
-  // The recommendation ("5–10 MB is best", "1–10, 3 is good") is drawn inside
+  // The recommendation ("10-50 is good", "1–10, 3 is good") is drawn inside
   // the capsule as an overlay, not a placeholder, so it stays visible while a
   // value is typed. The fields therefore no longer need to start empty.
   const [formData, setFormData] = useState({
@@ -780,7 +780,7 @@ function ChunkedConfigTab({ config }) {
               max={100}
               placeholder="10-50"
             />
-            <span className="input-hint" aria-hidden="true">10-50 MB Recommended</span>
+            <span className="input-hint" aria-hidden="true">10-50 is good</span>
           </div>
         </div>
 

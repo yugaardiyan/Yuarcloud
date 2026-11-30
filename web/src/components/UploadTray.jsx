@@ -1,5 +1,5 @@
-import { X, CheckCircle, AlertCircle, XCircle, FolderUp, FileUp } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { X, ChevronDown, ChevronUp, CheckCircle, AlertCircle, XCircle, FolderUp, FileUp } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useFiles } from '../context/FileContext'
 import { useWakeLock } from '../hooks/useWakeLock'
 import { useUploadGuard } from '../hooks/useUploadGuard'
@@ -12,6 +12,16 @@ export default function UploadTray() {
     uploads, clearUploads, cancelUpload,
     resumableUploads, resumeUploads, discardResumableUploads,
   } = useFiles()
+
+  // Collapsing the panel keeps the batch running while giving the corner back.
+  // A fresh batch always opens it again, so a new upload is never started hidden.
+  const [minimized, setMinimized] = useState(false)
+  const prevCountRef = useRef(0)
+  const totalCount = uploads.length + resumableUploads.length
+  useEffect(() => {
+    if (prevCountRef.current === 0 && totalCount > 0) setMinimized(false)
+    prevCountRef.current = totalCount
+  }, [totalCount])
 
   // The tray and the toasts share the same bottom-right corner, so a toast
   // that fires while the tray is open would paint over it. Measuring the tray
@@ -86,18 +96,39 @@ export default function UploadTray() {
     return parts
   }
 
+  // A panel holding only the resume prompt has nothing worth folding away, so
+  // the toggle appears once there are real rows.
+  const canMinimize = uploads.length > 0
+  const isMinimized = minimized && canMinimize
+
   return (
-    <div className="upload-tray" ref={trayRef} role="region" aria-label="Uploads">
+    <div className={`upload-tray${isMinimized ? ' is-minimized' : ''}`} ref={trayRef} role="region" aria-label="Uploads">
       <div className="upload-tray-header">
-        <span>{heading()}</span>
-        {/* Only rows are dismissible here. With nothing but the resume prompt
-            left, the X would clear an already-empty list and appear dead; the
-            prompt's own Discard is the way out of that state. */}
-        {uploads.length > 0 && (
-          <button className="icon-close" onClick={clearUploads} aria-label="Dismiss">
-            <X size={15} />
-          </button>
-        )}
+        <span className="upload-tray-title">{heading()}</span>
+        <div className="upload-tray-actions">
+          {/* Fold the panel to its title bar while a batch runs; the batch keeps
+              going and the title still says how many are moving. */}
+          {canMinimize && (
+            <button
+              type="button"
+              className="icon-close"
+              onClick={() => setMinimized((v) => !v)}
+              aria-label={isMinimized ? 'Expand uploads' : 'Minimize uploads'}
+              aria-expanded={!isMinimized}
+              title={isMinimized ? 'Expand' : 'Minimize'}
+            >
+              {isMinimized ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+          )}
+          {/* Only rows are dismissible here. With nothing but the resume prompt
+              left, the X would clear an already-empty list and appear dead; the
+              prompt's own Discard is the way out of that state. */}
+          {uploads.length > 0 && (
+            <button className="icon-close" onClick={clearUploads} aria-label="Dismiss">
+              <X size={15} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Shown only between batches: a previous visit ended with files still on
