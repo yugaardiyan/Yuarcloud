@@ -89,8 +89,24 @@ function Drive() {
     if (view.scope !== 'drive') return
     const path = urlPath || ''
     const h = histRef.current
+    // A move the arrows made themselves is already reflected in the index, so
+    // re-pushing it here would duplicate the entry. This is also what keeps a
+    // Back that lands on the root from wiping the Forward trail.
     if (navLock.current) {
       navLock.current = false
+      return
+    }
+    // The root is home. Arriving at it any other way — the brand, the "My
+    // Cloud" button, a breadcrumb, a reload — resets the folder history, so
+    // Back is disabled there and cannot walk into the folder that was just
+    // left. Without this the brand pushed root on top of the folder stack and
+    // left Back pointing at the folder you had deliberately left behind.
+    if (path === '') {
+      if (h.stack.length !== 1 || h.index !== 0) {
+        h.stack = ['']
+        h.index = 0
+        bumpHist((n) => n + 1)
+      }
       return
     }
     if (path !== h.stack[h.index]) {
@@ -384,7 +400,10 @@ function Drive() {
    *
    * `loadedOnce` distinguishes "nothing fetched yet" from "genuinely empty".
    * Without it a cold load would briefly render the "folder is empty" state
-   * before the real files arrived.
+   * before the real files arrived. The same gate is applied to every later load
+   * in the content wrapper: while a listing is on its way and there is nothing
+   * to keep on screen, the pane stays blank rather than claiming the folder is
+   * empty for the length of the round trip.
    */
   const sawLoading = useRef(false)
   const loadedOnce = useRef(false)
@@ -454,7 +473,7 @@ function Drive() {
             clearSelection()
           }}
         >
-        {awaitingFirstLoad ? null : error ? (
+        {awaitingFirstLoad || (loading && !items.length) ? null : error ? (
             <div className="empty-state">
               <Folder className="empty-state-icon" size={64} />
               <h3 className="empty-state-title">Could not load this folder</h3>

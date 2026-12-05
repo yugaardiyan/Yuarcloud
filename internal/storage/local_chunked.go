@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -209,8 +210,15 @@ func (ls *LocalStorage) AssembleChunks(ctx context.Context, uploadID, finalPath 
 	// failure branch below it removes the partial assembly.
 	defer os.Remove(partPath) //nolint:errcheck
 
-	hasher := sha256.New()
-	multiWriter := io.MultiWriter(finalFile, hasher)
+	// Hashing is only needed when the client offered a checksum to verify: the
+	// share transport sends none, and hashing the whole file anyway was a full
+	// sha256 pass over every assembled byte for nothing.
+	var hasher hash.Hash
+	var sink io.Writer = finalFile
+	if expectedChecksum != "" {
+		hasher = sha256.New()
+		sink = io.MultiWriter(finalFile, hasher)
+	}
 
 	// One buffer for the whole assembly. io.Copy's 32 KB default means roughly
 	// 1.6 million read/write pairs for a 50 GB file; a megabyte at a time cuts
@@ -229,7 +237,7 @@ func (ls *LocalStorage) AssembleChunks(ctx context.Context, uploadID, finalPath 
 			return 0, ErrIncompleteUpload
 		}
 
-		n, err := io.CopyBuffer(multiWriter, chunkFile, copyBuf)
+		n, err := io.CopyBuffer(sink, chunkFile, copyBuf)
 		chunkFile.Close()
 		if err != nil {
 			finalFile.Close()
@@ -248,7 +256,10 @@ func (ls *LocalStorage) AssembleChunks(ctx context.Context, uploadID, finalPath 
 		return 0, ErrSizeMismatch
 	}
 
-	actualChecksum := hex.EncodeToString(hasher.Sum(nil))
+	actualChecksum := ""
+	if hasher != nil {
+		actualChecksum = hex.EncodeToString(hasher.Sum(nil))
+	}
 	if expectedChecksum != "" && actualChecksum != expectedChecksum {
 		finalFile.Close()
 		os.Remove(partPath) //nolint:errcheck

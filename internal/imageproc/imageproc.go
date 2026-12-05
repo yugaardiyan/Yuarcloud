@@ -119,6 +119,26 @@ func NormalizeWidth(width int) int {
 	return width
 }
 
+// widthTiers are the sizes a preview is actually generated at. A request is
+// snapped up to the next tier so the number of distinct cached previews per
+// image stays small: without this, every ?w= value produced its own cache file
+// and a range of ~4000 widths made the cache grow without bound even for a
+// single image. Snapping up (never down) guarantees the served preview is at
+// least as sharp as the request.
+var widthTiers = [...]int{64, 128, 256, 512, 1024, 2048, 4096}
+
+// ClosestWidth returns the smallest tier that is at least width, or the
+// largest tier for a width above the range (NormalizeWidth rejects those
+// first, so this only guards a direct caller).
+func ClosestWidth(width int) int {
+	for _, t := range widthTiers {
+		if t >= width {
+			return t
+		}
+	}
+	return widthTiers[len(widthTiers)-1]
+}
+
 func mimeBase(mime string) string {
 	if i := strings.IndexByte(mime, ';'); i >= 0 {
 		mime = mime[:i]
@@ -138,6 +158,16 @@ func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, strin
 		return nil, "", ErrUnsupported
 	}
 
+	// Take the render slot before reading the source, not after.
+	//
+	// The buffered source (up to maxThumbSourceBytes) and the decoded bitmap
+	// both live while the slot is held, so bounding only the decode left the
+	// buffering unbounded: a folder of large photos opened at once could hold
+	// one full compressed copy per in-flight request on top of the decodes the
+	// cap exists to limit. Reading inside the slot makes one number bound both.
+	r.acquire()
+	defer r.release()
+
 	// The source is buffered because it is read twice — once to read the
 	// dimensions before committing memory to a decode, once to decode. The
 	// caller caps how big it lets this get (see maxThumbSourceBytes).
@@ -153,9 +183,6 @@ func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, strin
 	if cfg.Width > MaxSourceDimension || cfg.Height > MaxSourceDimension {
 		return nil, "", ErrTooLarge
 	}
-
-	r.acquire()
-	defer r.release()
 
 	img, err := imaging.Decode(bytes.NewReader(raw), imaging.AutoOrientation(true))
 	if err != nil {

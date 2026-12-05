@@ -180,9 +180,26 @@ func (h *FileHandler) TusCreate(c *gin.Context) {
 	}
 
 	c.Header("Tus-Resumable", tusVersion)
-	c.Header("Location", "/api/files/tus/"+upload.ID.String())
+	c.Header("Location", tusLocation(c, upload.ID.String()))
 	c.Header("Upload-Offset", "0")
 	c.Status(http.StatusCreated)
+}
+
+// tusLocation builds the upload's URL from the route that created it. The
+// signed-in routes live under /files/tus and a visitor's under
+// /shares/:token/tus, and the Location a client is handed has to point back at
+// the base it can actually reach: a share-scoped id returned with the
+// authenticated base would send the next HEAD to a route the visitor cannot
+// pass.
+func tusLocation(c *gin.Context, uploadID string) string {
+	base := c.FullPath()
+	if base == "" {
+		base = "/api/files/tus"
+	}
+	if token := c.Param("token"); token != "" {
+		base = strings.Replace(base, ":token", token, 1)
+	}
+	return strings.TrimSuffix(base, "/") + "/" + uploadID
 }
 
 // TusHead answers how much of an upload the server already has. This is the

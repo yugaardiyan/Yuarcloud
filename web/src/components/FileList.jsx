@@ -3,7 +3,8 @@ import { ArrowUpDown } from 'lucide-react'
 import { useFiles } from '../context/FileContext'
 import { useContextMenu } from './ContextMenuProvider'
 import { formatBytes, formatDate } from '../utils/helpers'
-import { FileIcon, iconClassFor } from './FileIcon'
+import { iconClassFor } from './FileIcon'
+import FileThumb from './FileThumb'
 import FileMenuButton from './FileMenuButton'
 import { useDragMove } from '../hooks/useDragMove'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -266,7 +267,7 @@ function FileList({ onOpen, onDownload, onFile }) {
             }}
           >
             <div className={`file-icon file-icon-sm ${iconClassFor(item)}`}>
-              <FileIcon item={item} />
+              <FileThumb item={item} />
             </div>
 
             <span className="file-name flex-1" title={item.name}>{item.name}</span>

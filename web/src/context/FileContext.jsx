@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 import { fileApi, apiError } from '../utils/api'
@@ -12,6 +12,13 @@ import { pickFilesFallback } from '../utils/filePicker'
 import toast from 'react-hot-toast'
 
 const FileContext = createContext(null)
+
+// Upload state lives in its own context because it is the one thing that
+// changes many times a second: every progress event rewrites `uploads`. Folded
+// into the file context, each tick handed a new value object to every
+// useFiles() consumer and re-rendered the whole drive during an upload. Kept
+// apart, only the tray subscribes to it.
+const UploadContext = createContext(null)
 
 /**
  * Look up an existing folder by its path, relative to the upload destination.
@@ -122,6 +129,17 @@ export function driveHref(path) {
   return `/cloud/${path.split('/').map(encodeURIComponent).join('/')}`
 }
 
+/** Identifies a listing so a revisit can paint it before the server answers. */
+function listingKey(v) {
+  if (v.scope === 'search') return `search:${v.query || ''}`
+  if (v.scope === 'trash') return 'trash'
+  return `drive:${v.path || ''}`
+}
+
+// Enough history for normal navigation without keeping every folder ever opened
+// in memory. The oldest key is dropped once the cap is reached.
+const LISTING_CACHE_LIMIT = 50
+
 export function FileProvider({ children }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -160,11 +178,18 @@ export function FileProvider({ children }) {
 
   const requestId = useRef(0)
 
+  // Listings already fetched in this session, keyed by view. Re-entering a
+  // folder or switching back to a tab paints these in the same frame as the
+  // route change, then revalidates in the background — so the browser never
+  // shows the empty-folder state for a place it has already been.
+  const listingCache = useRef(new Map())
+
   // ---------------------------------------------------------------- loading
 
-  const load = useCallback(async (nextView) => {
+  const load = useCallback(async (nextView, { silent = false } = {}) => {
     const target = nextView ?? view
     const id = ++requestId.current
+    const key = listingKey(target)
 
     // No session means nothing to list. Skipping the request keeps the login
     // page quiet — otherwise every anonymous visit fired a 401 that surfaced
@@ -175,7 +200,9 @@ export function FileProvider({ children }) {
       return
     }
 
-    setLoading(true)
+    // A silent load revalidates behind rows the cache already painted; it must
+    // not dim them or blank the pane while it runs.
+    if (!silent) setLoading(true)
     setError(null)
 
     try {
@@ -197,20 +224,32 @@ export function FileProvider({ children }) {
       // A newer request already landed; drop this stale response.
       if (id !== requestId.current) return
 
-      setItems(response.data.files || [])
-      setParentFolder(response.data.parent || null)
+      const nextItems = response.data.files || []
+      const nextParent = response.data.parent || null
+      setItems(nextItems)
+      setParentFolder(nextParent)
+
+      let resolvedView = target
       if (target.scope === 'drive') {
         // Take the folder id from the listing response rather than from the
         // caller. Navigation is URL-driven, so the caller often only knows the
         // path; without this the view keeps folderId null and every upload
         // lands in My Cloud instead of the folder being browsed.
-        setView({
+        resolvedView = {
           scope: 'drive',
           path: response.data.path || '',
           folderId: response.data.parent?.id ?? null,
-        })
+        }
+        setView(resolvedView)
       }
       setSelected(new Set())
+
+      // Keep this listing for the next visit. Deleting before setting moves the
+      // key to the end, so the entry evicted at the cap is the oldest one.
+      const cache = listingCache.current
+      cache.delete(key)
+      cache.set(key, { items: nextItems, parent: nextParent, view: resolvedView })
+      if (cache.size > LISTING_CACHE_LIMIT) cache.delete(cache.keys().next().value)
     } catch (err) {
       if (id !== requestId.current) return
       // An expired or absent session is not an error worth surfacing — the
@@ -221,11 +260,17 @@ export function FileProvider({ children }) {
         return
       }
       const message = apiError(err, 'Failed to load files')
+      // A background revalidation must not replace a listing that is already on
+      // screen with an error page; report it and leave the cached rows alone.
+      if (silent) {
+        toast.error(message)
+        return
+      }
       setError(message)
       setItems([])
       toast.error(message)
     } finally {
-      if (id === requestId.current) setLoading(false)
+      if (!silent && id === requestId.current) setLoading(false)
     }
   }, [view])
 
@@ -257,6 +302,11 @@ export function FileProvider({ children }) {
   // independent, and the bar and the listing should settle in the same tick so
   // the two halves of the status line never disagree mid-update.
   const reloadUsage = useCallback(async () => {
+    // Every caller of this is a mutation that changed what a listing should
+    // contain. Drop the cached copies so the next visit re-reads them instead
+    // of painting rows that no longer exist; the current view is refetched by
+    // the `load` below and cached again.
+    listingCache.current.clear()
     await Promise.all([load(), refreshUser()])
   }, [load, refreshUser])
 
@@ -291,7 +341,7 @@ export function FileProvider({ children }) {
   const speedTrackerRef = useRef(null)
   if (speedTrackerRef.current === null) speedTrackerRef.current = createSpeedTracker()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const target = viewFromLocation(location.pathname, location.search)
 
     // Not a file-browser route. Leave the view alone and mark that we are off
@@ -306,9 +356,30 @@ export function FileProvider({ children }) {
     onDriveRouteRef.current = true
     loadedRouteRef.current = route
 
+    // Paint a listing the browser has already fetched in this same frame, then
+    // let `load` revalidate it quietly. Without this the pane kept the previous
+    // view's rows — or, when that view was empty, its "folder is empty" state —
+    // until the round trip finished, which is the flash this effect exists to
+    // remove. A layout effect (not a passive one) keeps the cached rows in the
+    // same paint as the route change, so nothing old is drawn first.
+    const cached = listingCache.current.get(listingKey(target))
+    const enter = (v) => {
+      if (cached) {
+        setView(cached.view)
+        setItems(cached.items)
+        setParentFolder(cached.parent)
+        setSelected(new Set())
+        setLoading(false)
+        setError(null)
+        load(v, { silent: true })
+        return
+      }
+      setView(v)
+      load(v)
+    }
+
     if (target.scope === 'trash') {
-      setView({ scope: 'trash' })
-      load({ scope: 'trash' })
+      enter({ scope: 'trash' })
       return
     }
 
@@ -319,9 +390,8 @@ export function FileProvider({ children }) {
         navigate('/cloud', { replace: true })
         return
       }
-      setView({ scope: 'search', query: target.query })
       setSearchQuery(target.query)
-      load({ scope: 'search', query: target.query })
+      enter({ scope: 'search', query: target.query })
       return
     }
 
@@ -329,8 +399,7 @@ export function FileProvider({ children }) {
     // re-resolving it on every path change would mean a lookup request per
     // keystroke of navigation for no gain — the path is already the key.
     const folderId = view.scope === 'drive' && view.path === target.path ? view.folderId : null
-    setView({ scope: 'drive', path: target.path, folderId })
-    load({ scope: 'drive', path: target.path, folderId })
+    enter({ scope: 'drive', path: target.path, folderId })
   }, [location.pathname, location.search, load, navigate, view.scope, view.path, view.folderId])
 
   // ---------------------------------------------------------------- navigation
@@ -473,6 +542,9 @@ export function FileProvider({ children }) {
         parent_path: where.path ?? '',
       })
       // Refresh in place so the view stays on whatever the user was looking at.
+      // Creating a folder can also change a cached listing it belongs to, so
+      // those copies are dropped rather than left showing the old contents.
+      listingCache.current.clear()
       await load()
       toast.success(`Folder "${trimmed}" created`)
       return response.data
@@ -1000,7 +1072,10 @@ export function FileProvider({ children }) {
     }
   }, [selected])
 
-  const value = {
+  // The file context value is memoized so it keeps its identity while uploads
+  // churn: without this, a progress tick still handed every useFiles() consumer
+  // a new object even though none of these fields had changed.
+  const value = useMemo(() => ({
     items: sortedItems,
     rawItems: items,
     view,
@@ -1024,12 +1099,6 @@ export function FileProvider({ children }) {
     pasteInto,
     sort,
     toggleSort,
-    uploads,
-    clearUploads,
-    cancelUpload,
-    resumableUploads,
-    resumeUploads,
-    discardResumableUploads,
     searchQuery,
     setSearchQuery,
     openFolder,
@@ -1048,9 +1117,35 @@ export function FileProvider({ children }) {
     copyItems,
     downloadItem,
     downloadSelectedAsZip,
-  }
+  }), [
+    sortedItems, items, view, parentFolder, loading, error, selected, selectedItems,
+    selectMode, toggleSelectMode, exitSelectMode, select, selectMany, selectAll,
+    clearSelection, isSelected, clipboard, cutItems, copyToClipboard, clearClipboard,
+    pasteInto, sort, toggleSort, searchQuery, setSearchQuery, openFolder, goToPath,
+    showTrash, showSearch, showDrive, refresh, createFolder, uploadFiles, removeItems,
+    restoreItems, emptyTrash, renameItem, moveItems, copyItems, downloadItem,
+    downloadSelectedAsZip,
+  ])
 
-  return <FileContext.Provider value={value}>{children}</FileContext.Provider>
+  const uploadValue = useMemo(() => ({
+    uploads,
+    clearUploads,
+    cancelUpload,
+    resumableUploads,
+    resumeUploads,
+    discardResumableUploads,
+  }), [
+    uploads, clearUploads, cancelUpload,
+    resumableUploads, resumeUploads, discardResumableUploads,
+  ])
+
+  return (
+    <FileContext.Provider value={value}>
+      <UploadContext.Provider value={uploadValue}>
+        {children}
+      </UploadContext.Provider>
+    </FileContext.Provider>
+  )
 }
 
 function triggerDownload(href, filename, revoke = false) {
@@ -1066,5 +1161,11 @@ function triggerDownload(href, filename, revoke = false) {
 export function useFiles() {
   const ctx = useContext(FileContext)
   if (!ctx) throw new Error('useFiles must be used inside <FileProvider>')
+  return ctx
+}
+
+export function useUploads() {
+  const ctx = useContext(UploadContext)
+  if (!ctx) throw new Error('useUploads must be used inside <FileProvider>')
   return ctx
 }

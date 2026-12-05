@@ -99,7 +99,12 @@ api.interceptors.response.use(
     const isPublicShare =
       original.url?.startsWith('/shares/') && (method === 'get' || method === 'post')
 
-    if (error.response?.status === 401 && !original._retried && !isPublicShare) {
+    // A "sign in to upload" refusal is not an expired session. Refreshing it
+    // would be pointless (there is no session) and clearing it could bounce a
+    // visitor off the share page, so leave it to the caller to show the prompt.
+    const loginRequired = error.response?.data?.login_required === true
+
+    if (error.response?.status === 401 && !original._retried && !isPublicShare && !loginRequired) {
       original._retried = true
       const refreshToken = localStorage.getItem('refresh_token')
 
@@ -335,31 +340,8 @@ export const shareApi = {
     return `/api/shares/${token}/preview?${query}`
   },
   // Public upload into a write-enabled shared folder.
-  upload: (token, formData, password, onProgress) =>
+  upload: (token, formData, password, onProgress, signal) =>
     api.post(`/shares/${token}/upload`, formData, {
-      timeout: TRANSFER_TIMEOUT,
-      headers: { 'Content-Type': 'multipart/form-data' },
-      params: { password },
-      onUploadProgress: (e) => {
-        if (onProgress && e.total) onProgress(Math.round((e.loaded * 100) / e.total))
-      },
-    }),
-
-  // Chunked upload into a write-enabled shared folder. The visitor has no
-  // account, so the ceiling comes from a public endpoint scoped to the link
-  // instead of /files/upload-limits.
-  uploadLimits: (token, password) =>
-    api.get(`/shares/${token}/upload-limits`, {
-      timeout: TUS_CONTROL_TIMEOUT,
-      params: { password },
-    }),
-  uploadInit: (token, password, body) =>
-    api.post(`/shares/${token}/upload/init`, body, {
-      timeout: TUS_CONTROL_TIMEOUT,
-      params: { password },
-    }),
-  uploadChunk: (token, password, uploadId, chunkIndex, form, onProgress, signal) =>
-    api.post(`/shares/${token}/upload/chunk/${uploadId}/${chunkIndex}`, form, {
       timeout: TRANSFER_TIMEOUT,
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { password },
@@ -368,18 +350,58 @@ export const shareApi = {
         if (onProgress && e.total) onProgress(Math.round((e.loaded * 100) / e.total))
       },
     }),
-  uploadComplete: (token, password, uploadId) =>
-    api.post(`/shares/${token}/upload/complete/${uploadId}`, null, {
-      timeout: TRANSFER_TIMEOUT,
-      params: { password },
-    }),
-  uploadStatus: (token, password, uploadId) =>
-    api.get(`/shares/${token}/upload/status/${uploadId}`, {
+
+  // The visitor has no account, so the upload ceiling comes from a public
+  // endpoint scoped to the link instead of /files/upload-limits.
+  uploadLimits: (token, password) =>
+    api.get(`/shares/${token}/upload-limits`, {
       timeout: TUS_CONTROL_TIMEOUT,
       params: { password },
     }),
-  uploadCancel: (token, password, uploadId) =>
-    api.delete(`/shares/${token}/upload/${uploadId}`, {
+
+  // tus 1.0 for visitors: the same resumable transport the signed-in page uses,
+  // against the link-scoped base. The password rides in the query, like every
+  // other public share call.
+  tusCreate: (token, password, { size, metadata }) =>
+    api.post(`/shares/${token}/tus`, null, {
+      timeout: TUS_CONTROL_TIMEOUT,
+      params: { password },
+      headers: {
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': String(size),
+        'Upload-Metadata': metadata,
+      },
+    }),
+  tusHead: (token, password, uploadId) =>
+    api.head(`/shares/${token}/tus/${uploadId}`, {
+      timeout: TUS_CONTROL_TIMEOUT,
+      params: { password },
+      headers: { 'Tus-Resumable': '1.0.0' },
+    }),
+  tusPatch: (token, password, uploadId, offset, blob, onProgress, signal) =>
+    api.patch(`/shares/${token}/tus/${uploadId}`, blob, {
+      timeout: TRANSFER_TIMEOUT,
+      params: { password },
+      headers: {
+        'Tus-Resumable': '1.0.0',
+        'Upload-Offset': String(offset),
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      signal,
+      // A Blob has to reach the network as bytes. Axios' default transform
+      // would try to JSON-encode anything that is not a plain object.
+      transformRequest: [(data) => data],
+      onUploadProgress: (event) => {
+        if (onProgress) onProgress(event.loaded || 0)
+      },
+    }),
+  tusStatus: (token, password, uploadId) =>
+    api.get(`/shares/${token}/tus/${uploadId}/status`, {
+      timeout: TUS_CONTROL_TIMEOUT,
+      params: { password },
+    }),
+  tusDelete: (token, password, uploadId) =>
+    api.delete(`/shares/${token}/tus/${uploadId}`, {
       timeout: TUS_CONTROL_TIMEOUT,
       params: { password },
     }),

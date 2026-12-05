@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import { shareApi, apiError } from '../utils/api'
 import { uploadToShare } from '../utils/shareUpload'
+import { POST_LOGIN_REDIRECT } from '../utils/postLoginRedirect'
 import { useWakeLock } from '../hooks/useWakeLock'
 import { useUploadGuard } from '../hooks/useUploadGuard'
 import { withViewTransition } from '../utils/viewTransition'
-import { Download, Lock, AlertCircle, CheckCircle, Copy, FolderOpen, Upload, Eye, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Download, Lock, AlertCircle, CheckCircle, XCircle, Copy, FolderOpen, Upload, Eye, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { formatBytes, formatDate } from '../utils/helpers'
-import { FileIcon, iconClassFor } from '../components/FileIcon'
+import { createSpeedTracker, etaFromRate, formatRate, formatEta } from '../utils/uploadSpeed'
+import { iconClassFor } from '../components/FileIcon'
+import FileThumb from '../components/FileThumb'
 import PreviewModal from '../components/PreviewModal'
 import { canPreview } from '../utils/fileType'
 import { filesFromDataTransfer } from '../utils/dropFiles'
@@ -166,15 +169,20 @@ function forgetUnlock(token) {
 /** Public landing page for a shared file. No authentication required. */
 export default function ShareView() {
   const { token } = useParams()
+  const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [share, setShare] = useState(null)
   const [file, setFile] = useState(null)
+  // Whether this request may upload through the link. Server-computed because
+  // only it can see the caller's token: a "users" write link is open to a
+  // signed-in visitor and closed to everyone else.
+  const [uploadAllowed, setUploadAllowed] = useState(true)
   const [password, setPassword] = useState('')
   const [needsPassword, setNeedsPassword] = useState(false)
   const [passwordError, setPasswordError] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  // uploads: [{ id, name, progress, status: 'uploading'|'done'|'error', error? }]
+  // uploads: [{ id, name, progress, bytesPerSec?, etaSec?, status: 'uploading'|'done'|'error', error? }]
   const [uploads, setUploads] = useState([])
   // A phone that dims its screen suspends the tab and freezes the upload, the
   // same way it does in the signed-in tray. A visitor uploading 80 MB from a
@@ -209,6 +217,13 @@ export default function ShareView() {
   // asked for it. The visitors who want it press Browse, and the rows are
   // already fetched by then.
   const [showContents, setShowContents] = useState(false)
+  // Where a listing thumbnail's bytes come from on this page: the public share
+  // URLs, which need no token because the share token in the path is the
+  // credential.
+  const shareSrcFor = useCallback(
+    (item, width) => shareApi.previewUrl(token, password, item.path, width),
+    [token, password],
+  )
   // Read by the folder fetch when it writes the address bar. The fetch is async
   // and its callback is frozen at the identity of the component at call time, so
   // it cannot see the current `showContents` directly.
@@ -230,6 +245,15 @@ export default function ShareView() {
   const rootPathRef = useRef(null)
   const contentsSeq = useRef(0)
   const fileInputRef = useRef(null)
+  // Upload speed and remaining time for the rows below. The share uploader
+  // only reports a percentage, so the byte position is derived from it and fed
+  // to the same tracker the signed-in tray uses. A ref because it is written on
+  // every progress event and only ever read while rendering the derived rate.
+  const speedRef = useRef(null)
+  if (speedRef.current === null) speedRef.current = createSpeedTracker()
+  // One abort controller per in-flight file, keyed by its row id. Cancelling a
+  // row stops that file's requests; the rest of the batch keeps going.
+  const uploadControllers = useRef(new Map())
 
   // Discards a response that arrives after a newer request went out.
   //
@@ -279,6 +303,9 @@ export default function ShareView() {
           file: response.data.file,
           items: response.data.items || [],
           bundle: !!response.data.bundle,
+          // Absent (older server) means the link behaves as before: try the
+          // upload and let the endpoint decide.
+          uploadAllowed: response.data.upload_allowed !== false,
           error: null,
           needsPassword: false,
           passwordError: false,
@@ -334,6 +361,7 @@ export default function ShareView() {
           setFile(next.file)
           setBundleItems(next.items || [])
           setIsBundle(!!next.bundle)
+          if (next.uploadAllowed !== undefined) setUploadAllowed(next.uploadAllowed)
           setFileToken(token)
           // Every download, preview and upload sends this password. Restoring
           // the unlock without restoring this would reopen the card and then
@@ -598,10 +626,42 @@ export default function ShareView() {
     else toast.error('Could not copy — select the address bar instead')
   }
 
-  const canUpload = !!file && !isBundle && !!file.is_dir && share?.permission === 'write'
+  // A write link shows the upload section; whether it is the dropzone or a
+  // sign-in prompt depends on the server's answer for this caller.
+  const writeShare = !!file && !isBundle && !!file.is_dir && share?.permission === 'write'
+  const canUpload = writeShare && uploadAllowed
+  // A "users" write link (uploadAllowed === false for this caller) keeps the
+  // section but asks the visitor to sign in rather than showing a dropzone
+  // that would only 401.
+  const needsUploadSignIn = writeShare && !uploadAllowed
+
+  // Park where they were so signing in returns them to this link, not the drive.
+  const signInToUpload = () => {
+    sessionStorage.setItem(POST_LOGIN_REDIRECT, window.location.pathname + window.location.search)
+    navigate('/login')
+  }
 
   const updateUpload = (id, patch) =>
     setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)))
+
+  // What the row can honestly add beyond the percentage: a rate once there is
+  // enough history to measure one, and a remaining time once there is a rate to
+  // divide by. Either can be absent on its own, so they are listed separately.
+  const inFlight = (u) => {
+    const parts = []
+    const rate = formatRate(u.bytesPerSec, formatBytes)
+    if (rate) parts.push(rate)
+    const eta = formatEta(u.etaSec)
+    if (eta) parts.push(`${eta} left`)
+    return parts
+  }
+
+  // Aborts the row's requests. uploadToShare turns the abort into a rejection,
+  // which the upload loop below records as 'cancelled' instead of an error.
+  const cancelShareUpload = (id) => {
+    const controller = uploadControllers.current.get(id)
+    if (controller) controller.abort()
+  }
 
   const handleUploadFiles = async (picked) => {
     // Snapshot the list: the change handler clears the input immediately after
@@ -625,12 +685,28 @@ export default function ShareView() {
     for (let i = 0; i < list.length; i++) {
       const pickedFile = list[i]
       const meta = items[i]
+      const controller = new AbortController()
+      uploadControllers.current.set(meta.id, controller)
       try {
         await uploadToShare(token, password, pickedFile, {
           parentId: folderId,
-          onProgress: (pct) => updateUpload(meta.id, { progress: pct }),
+          signal: controller.signal,
+          onProgress: (pct) => {
+            // The uploader reports a whole-file percentage, so the byte
+            // position is derived from it; the tracker turns consecutive
+            // positions into a rate and the rate into a time remaining.
+            const loaded = Math.round((pct / 100) * pickedFile.size)
+            const rate = speedRef.current.push(meta.id, loaded)
+            updateUpload(meta.id, {
+              progress: pct,
+              bytesPerSec: rate,
+              etaSec: etaFromRate(rate, loaded, pickedFile.size),
+            })
+          },
         })
+        uploadControllers.current.delete(meta.id)
         updateUpload(meta.id, { progress: 100, status: 'done' })
+        speedRef.current.forget(meta.id)
         // Uploads land in the shared root (the box says which folder), so a
         // visitor looking at that folder is the one who gains a row. Re-read
         // it now so the file appears without a page reload; anywhere deeper
@@ -640,7 +716,13 @@ export default function ShareView() {
           await refreshContents()
         }
       } catch (err) {
-        updateUpload(meta.id, { status: 'error', error: apiError(err, 'Upload failed') })
+        uploadControllers.current.delete(meta.id)
+        speedRef.current.forget(meta.id)
+        if (controller.signal.aborted) {
+          updateUpload(meta.id, { status: 'cancelled' })
+        } else {
+          updateUpload(meta.id, { status: 'error', error: apiError(err, 'Upload failed') })
+        }
       }
     }
   }
@@ -753,7 +835,7 @@ export default function ShareView() {
         <div key="card" className="card share-file-card share-view">
           <div className="share-file-head">
             <div className={`file-icon share-icon ${isBundle ? 'folder' : iconClassFor(file)}`}>
-              {isBundle ? <FolderOpen size={22} /> : <FileIcon item={file} />}
+              {isBundle ? <FolderOpen size={22} /> : <FileThumb item={file} srcFor={shareSrcFor} />}
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <h1 className="share-file-name">
@@ -874,7 +956,7 @@ export default function ShareView() {
                       }
                     >
                       <span className={`file-icon ${iconClassFor(item)}`}>
-                        <FileIcon item={item} />
+                        <FileThumb item={item} srcFor={shareSrcFor} />
                       </span>
                       <span className="share-contents-name">{item.name}</span>
                       <span className="share-contents-size">
@@ -937,6 +1019,8 @@ export default function ShareView() {
                         <CheckCircle size={13} color="var(--accent-success)" />
                       ) : u.status === 'error' ? (
                         <AlertCircle size={13} color="var(--accent-danger)" />
+                      ) : u.status === 'cancelled' ? (
+                        <XCircle size={13} color="var(--text-tertiary)" />
                       ) : (
                         <Upload size={13} color="var(--accent-primary)" />
                       )}
@@ -944,16 +1028,52 @@ export default function ShareView() {
                         {u.name}
                       </span>
                       {u.status === 'uploading' ? (
-                        <span style={{ color: 'var(--text-tertiary)' }}>{u.progress}%</span>
+                        <>
+                          <span style={{ color: 'var(--text-tertiary)', fontSize: 10.5 }}>
+                            {u.progress}%
+                            {inFlight(u).length > 0 && ` · ${inFlight(u).join(' · ')}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => cancelShareUpload(u.id)}
+                            aria-label={`Cancel ${u.name}`}
+                            title="Cancel upload"
+                            style={{
+                              flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                              width: 20, height: 20, padding: 0, marginRight: -2,
+                              background: 'none', border: 'none', borderRadius: 'var(--radius-full)',
+                              color: 'var(--accent-danger)', cursor: 'pointer',
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </>
                       ) : u.status === 'error' ? (
-                        <span style={{ color: 'var(--accent-danger)' }}>{u.error}</span>
+                        <span style={{ color: 'var(--accent-danger)', fontSize: 10.5 }}>{u.error}</span>
+                      ) : u.status === 'cancelled' ? (
+                        <span style={{ color: 'var(--text-tertiary)', fontSize: 10.5 }}>Cancelled</span>
                       ) : (
-                        <span style={{ color: 'var(--accent-success)' }}>Uploaded</span>
+                        <span style={{ color: 'var(--accent-success)', fontSize: 10.5 }}>Uploaded</span>
                       )}
                     </li>
                   ))}
                 </ul>
               )}
+            </div>
+          )}
+
+          {needsUploadSignIn && (
+            <div className="share-upload">
+              <div className="share-upload-title">Upload to this folder</div>
+              <div className="share-signin">
+                <Lock size={15} color="var(--text-tertiary)" />
+                <span className="share-signin-text">
+                  Sign in to add files. This link only accepts uploads from signed-in accounts.
+                </span>
+                <button type="button" className="btn btn-primary btn-sm" onClick={signInToUpload}>
+                  Sign in
+                </button>
+              </div>
             </div>
           )}
         </div>

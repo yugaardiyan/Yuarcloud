@@ -187,6 +187,10 @@ func main() {
 	router := gin.New()
 	router.Use(gin.Recovery())
 	router.Use(gin.Logger())
+	// Compress text responses. Placed before CORS so the body is compressed
+	// regardless of how the request was routed, and skipped for the routes that
+	// stream file bytes.
+	router.Use(middleware.GzipMiddleware())
 
 	// Trust no proxies unless the operator names one.
 	//
@@ -227,8 +231,10 @@ func main() {
 			// A visitor uploading into a write share takes the same chunked
 			// path, one request per chunk. Counting those against the bucket
 			// stops a large file part-way through exactly as it did for the
-			// signed-in uploader.
-			(strings.HasPrefix(path, "/api/shares/") && strings.Contains(path, "/upload"))
+			// signed-in uploader. Both transports are covered: the tus base
+			// ("/shares/<token>/tus") is the one that carries no "/upload".
+			(strings.HasPrefix(path, "/api/shares/") &&
+				(strings.Contains(path, "/upload") || strings.Contains(path, "/tus")))
 	}
 	if cfg.RateLimit.Enabled {
 		router.Use(middleware.RateLimitMiddleware(
@@ -392,6 +398,11 @@ func main() {
 
 		// Public share access (no auth)
 		publicShares := api.Group("/shares")
+		// Read the caller's token when one is present, without requiring it:
+		// the public endpoints stay open to anyone holding the link, and a
+		// "users" upload policy can still tell a signed-in visitor from an
+		// anonymous one.
+		publicShares.Use(middleware.OptionalAuthMiddleware(authService))
 		{
 			publicShares.GET("/:token", shareHandler.AccessShare)
 			publicShares.GET("/:token/download", shareHandler.DownloadSharedFile)
@@ -418,6 +429,20 @@ func main() {
 			// The DELETE tree is shared with the authenticated "/shares/:id",
 			// so this wildcard has to use the same name. See shareToken.
 			publicShares.DELETE("/:id/upload/:uploadId", shareHandler.CancelShareUpload)
+
+			// tus 1.0 for visitors: the resumable transport the signed-in page
+			// uses, against the link-scoped base. PATCH is capped like a chunk
+			// rather than a whole file, because it still crosses Cloudflare's
+			// request-body limit.
+			publicShares.POST("/:token/tus", shareHandler.CreateShareTus)
+			publicShares.HEAD("/:token/tus/:uploadId", shareHandler.HeadShareTus)
+			publicShares.PATCH("/:token/tus/:uploadId",
+				middleware.BodyLimitFunc(chunkBodyLimit),
+				shareHandler.PatchShareTus)
+			publicShares.GET("/:token/tus/:uploadId/status", shareHandler.StatusShareTus)
+			// Same wildcard-name constraint as the chunked cancel above: the
+			// DELETE tree already carries "/shares/:id", so this reuses ":id".
+			publicShares.DELETE("/:id/tus/:uploadId", shareHandler.DeleteShareTus)
 		}
 
 		// Admin routes

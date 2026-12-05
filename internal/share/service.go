@@ -96,15 +96,15 @@ func (s *ShareService) tokenExists(token string) (bool, error) {
 // CreateShare is the single-item entry point. It is the same logic as
 // CreateShareFiles with a one-element set, so single and multi links cannot
 // diverge on expiry, password policy or the one-share-per-item rule.
-func (s *ShareService) CreateShare(ctx context.Context, userID, fileID uuid.UUID, password string, expiryDays, maxViews int, permission string) (*model.ShareLink, error) {
-	return s.CreateShareFiles(ctx, userID, []uuid.UUID{fileID}, password, expiryDays, maxViews, permission)
+func (s *ShareService) CreateShare(ctx context.Context, userID, fileID uuid.UUID, password string, expiryDays, maxViews int, permission, uploadPolicy string) (*model.ShareLink, error) {
+	return s.CreateShareFiles(ctx, userID, []uuid.UUID{fileID}, password, expiryDays, maxViews, permission, uploadPolicy)
 }
 
 // CreateShareFiles creates one link covering every id in fileIDs. A single id
 // keeps the historical shape (FileID only); two or more also write a row per
 // item, ordered the way the caller sent them, which is what the public page
 // lists.
-func (s *ShareService) CreateShareFiles(ctx context.Context, userID uuid.UUID, fileIDs []uuid.UUID, password string, expiryDays, maxViews int, permission string) (*model.ShareLink, error) {
+func (s *ShareService) CreateShareFiles(ctx context.Context, userID uuid.UUID, fileIDs []uuid.UUID, password string, expiryDays, maxViews int, permission, uploadPolicy string) (*model.ShareLink, error) {
 	ids := make([]uuid.UUID, 0, len(fileIDs))
 	seen := make(map[uuid.UUID]struct{}, len(fileIDs))
 	for _, id := range fileIDs {
@@ -162,6 +162,7 @@ func (s *ShareService) CreateShareFiles(ctx context.Context, userID uuid.UUID, f
 	if permission != PermissionWrite {
 		permission = PermissionRead
 	}
+	uploadPolicy = normalizeUploadPolicy(permission, uploadPolicy)
 
 	// The policy is a floor, not a hint. The branch below used to be entered
 	// whenever requirePassword was set, but hashPassword("") returns an empty
@@ -201,6 +202,7 @@ func (s *ShareService) CreateShareFiles(ctx context.Context, userID uuid.UUID, f
 		MaxViews:     maxViews,
 		IsActive:     true,
 		Permission:   permission,
+		UploadPolicy: uploadPolicy,
 	}
 
 	// One transaction: a link whose item rows half-failed would open a page
@@ -336,6 +338,25 @@ const (
 	PermissionRead  = "read"
 	PermissionWrite = "write"
 )
+
+// Upload policies. A "write" link says uploads are allowed at all; this says by
+// whom. "anyone" is anyone holding the link, account or not — the historical
+// behaviour. "users" requires the uploader to be signed in, so an internal link
+// can keep its convenience while giving every upload an identity.
+const (
+	UploadPolicyAnyone = "anyone"
+	UploadPolicyUsers  = "users"
+)
+
+// normalizeUploadPolicy collapses anything unexpected to a known value. A read
+// link has no uploads to gate, so it always stores "anyone"; a write link
+// accepts only the explicit "users" opt-in.
+func normalizeUploadPolicy(permission, raw string) string {
+	if permission == PermissionWrite && raw == UploadPolicyUsers {
+		return UploadPolicyUsers
+	}
+	return UploadPolicyAnyone
+}
 
 // Share token shape: six random alphanumeric characters, e.g. aZ3kPq.
 // Tokens used to carry a "yc" prefix and then a forced leading digit, but that

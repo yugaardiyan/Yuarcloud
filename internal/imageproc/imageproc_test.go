@@ -51,6 +51,20 @@ func TestNormalizeWidth(t *testing.T) {
 	}
 }
 
+// A requested width is snapped up to a fixed tier so the cache holds a bounded
+// set of sizes per image instead of one file per requested width.
+func TestClosestWidthSnapsUpToTier(t *testing.T) {
+	cases := map[int]int{
+		64: 64, 65: 128, 128: 128, 129: 256, 256: 256, 257: 512,
+		1000: 1024, 1025: 2048, 2048: 2048, 2049: 4096, 4096: 4096,
+	}
+	for in, want := range cases {
+		if got := ClosestWidth(in); got != want {
+			t.Errorf("ClosestWidth(%d) = %d, want %d", in, got, want)
+		}
+	}
+}
+
 // A preview is smaller than its source and, for a JPEG source, is a JPEG.
 func TestRenderDownscales(t *testing.T) {
 	var src bytes.Buffer

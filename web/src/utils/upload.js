@@ -257,8 +257,9 @@ const PATCH_IDLE_TIMEOUT_MS = 90_000
  * sharing all four are the same file for practical purposes; a file edited
  * between attempts has a new mtime and correctly starts over.
  */
-function tusFingerprint(file, destination) {
-  return `${TUS_STORAGE_PREFIX}${file.name}:${file.size}:${file.lastModified}:${destination ?? ''}`
+function tusFingerprint(file, destination, scope = '') {
+  const namespace = scope ? `${scope}:` : ''
+  return `${TUS_STORAGE_PREFIX}${namespace}${file.name}:${file.size}:${file.lastModified}:${destination ?? ''}`
 }
 
 /**
@@ -303,13 +304,13 @@ function headerValue(headers, name) {
  * Holding at 99 while that happens is honest; 100 would claim a completion that
  * has not happened yet.
  */
-async function waitForTusCompletion(uploadId, fileSize, signal, onProgress) {
+async function waitForTusCompletion(transport, uploadId, fileSize, signal, onProgress) {
   const started = Date.now()
 
   for (;;) {
     if (signal?.aborted) throw new Error('upload cancelled')
 
-    const res = await fileApi.tusStatus(uploadId)
+    const res = await transport.status(uploadId)
     const status = res?.data || {}
 
     if (status.status === 'completed') {
@@ -329,6 +330,24 @@ async function waitForTusCompletion(uploadId, fileSize, signal, onProgress) {
 }
 
 /**
+ * The signed-in tus transport. Every protocol call goes through a transport so
+ * the public share page can run this exact loop against its own endpoints
+ * without a second copy of the resume logic that would drift from this one.
+ */
+export const signedInTusTransport = {
+  resolveChunkSize: (explicit) => resolveChunkSize(explicit),
+  // The signed-in uploader claims a digest so the server verifies the bytes
+  // that arrived. A share visitor's transport declines it: see uploadToShare.
+  checksum: (file) => sha256Hex(file),
+  create: (args) => fileApi.tusCreate(args),
+  head: (uploadId) => fileApi.tusHead(uploadId),
+  patch: (uploadId, offset, blob, onProgress, signal) =>
+    fileApi.tusPatch(uploadId, offset, blob, onProgress, signal),
+  status: (uploadId) => fileApi.tusStatus(uploadId),
+  remove: (uploadId) => fileApi.tusDelete(uploadId),
+}
+
+/**
  * Upload a large file over tus 1.0.
  *
  * tus is deliberately sequential: each PATCH starts where the previous one
@@ -343,11 +362,25 @@ async function waitForTusCompletion(uploadId, fileSize, signal, onProgress) {
  * chunk rather than the file. Across a reload, the upload id is kept in
  * localStorage under a fingerprint of the file, and re-selecting the same file
  * continues from the server's offset instead of starting from zero.
+ *
+ * `transport` selects where the protocol calls go — the signed-in routes by
+ * default; the share page passes its own. `fingerprintScope` namespaces the
+ * resume key so a share upload and a signed-in upload of the same file onto the
+ * same folder never resume each other's session.
  */
-async function uploadFileTus(file, { destination, chunkSize, onProgress, signal }) {
+export async function uploadFileTus(file, {
+  destination,
+  chunkSize,
+  onProgress,
+  signal,
+  transport = signedInTusTransport,
+  fingerprintScope = '',
+}) {
   // The ceiling for one request: the server's limit, capped at what Cloudflare
   // accepts. A copy is kept so adaptation can shrink below it but never above.
-  const chunkCeiling = await resolveChunkSize(chunkSize)
+  // It comes from the transport, because a visitor's ceiling is reported by the
+  // public share endpoint and the signed-in one would answer 401 to a visitor.
+  const chunkCeiling = await transport.resolveChunkSize(chunkSize)
   let activeChunkSize = Math.min(chunkCeiling, START_CHUNK_BYTES)
   // The most a chunk may grow to. It starts at the ceiling and only ever drops:
   // a size that has just failed is evidence this link cannot carry it, and
@@ -355,7 +388,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
   // upload oscillate — fail, halve, succeed, grow, fail — instead of settling
   // on a size the link can hold.
   let growthCeiling = chunkCeiling
-  const fingerprint = tusFingerprint(file, destination)
+  const fingerprint = tusFingerprint(file, destination, fingerprintScope)
 
   let uploadId = null
   let offset = 0
@@ -363,7 +396,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
   const remembered = localStorage.getItem(fingerprint)
   if (remembered) {
     try {
-      const head = await fileApi.tusHead(remembered)
+      const head = await transport.head(remembered)
       const status = String(headerValue(head.headers, 'x-yuarcloud-status') || '')
       const total = Number(headerValue(head.headers, 'upload-length'))
       const serverOffset = Number(headerValue(head.headers, 'upload-offset'))
@@ -386,9 +419,9 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
     const metadata = encodeTusMetadata({
       filename: file.name,
       parent_id: destination ?? '',
-      checksum: await sha256Hex(file),
+      checksum: await transport.checksum(file),
     })
-    const created = await fileApi.tusCreate({ size: file.size, metadata })
+    const created = await transport.create({ size: file.size, metadata })
     uploadId = tusIDFromLocation(headerValue(created.headers, 'location'))
     if (!uploadId) throw new Error('the server did not return an upload location')
     localStorage.setItem(fingerprint, uploadId)
@@ -429,7 +462,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
       let idleTimer = setTimeout(() => attemptController.abort(), PATCH_IDLE_TIMEOUT_MS)
 
       try {
-        const response = await fileApi.tusPatch(uploadId, start, blob, (loaded) => {
+        const response = await transport.patch(uploadId, start, blob, (loaded) => {
           // Any movement proves the link is alive; only silence trips the
           // watchdog and hands this attempt to the retry path below.
           clearTimeout(idleTimer)
@@ -486,7 +519,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
         growthCeiling = Math.min(growthCeiling, activeChunkSize)
 
         try {
-          const head = await fileApi.tusHead(uploadId)
+          const head = await transport.head(uploadId)
           const serverOffset = Number(headerValue(head.headers, 'upload-offset'))
           if (Number.isFinite(serverOffset) && serverOffset >= 0) {
             offset = Math.min(serverOffset, file.size)
@@ -501,7 +534,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
     }
 
     onProgress?.(99, file.size, file.size)
-    const record = await waitForTusCompletion(uploadId, file.size, signal, onProgress)
+    const record = await waitForTusCompletion(transport, uploadId, file.size, signal, onProgress)
     localStorage.removeItem(fingerprint)
     onProgress?.(100, file.size, file.size)
     return record
@@ -510,7 +543,7 @@ async function uploadFileTus(file, { destination, chunkSize, onProgress, signal 
       // The user cancelled: they do not intend to resume, so reclaim the disk
       // now instead of waiting for the sweep interval.
       try {
-        await fileApi.tusDelete(uploadId)
+        await transport.remove(uploadId)
       } catch {
         /* the sweeper will reclaim it */
       }

@@ -7,6 +7,7 @@ import { KIND, kindOf, canPreview, formatSize, previewGroupOf, GROUP_LABEL, GROU
 
 const SINGULAR_GROUP_LABEL = GROUP_SINGULAR
 import { fileApi } from '../utils/api'
+import { cachedPreviewToken, rememberPreviewToken, warmPreviewToken } from '../utils/previewToken'
 import { claimKeyboard } from '../utils/keyboardOwner'
 import ImageViewer from './preview/ImageViewer'
 import VideoPlayer from './preview/VideoPlayer'
@@ -42,44 +43,6 @@ const KIND_LABEL = {
   [KIND.DOC]: 'Document',
   [KIND.ARCHIVE]: 'Archive',
   [KIND.BINARY]: 'File',
-}
-
-// A preview token is minted per file and is good for five minutes. Holding on
-// to it for that window is what makes a reopen instant: the URL is unchanged,
-// so the browser can answer from its cache instead of downloading the original
-// again. The safety margin stops a token being used right up to the edge, where
-// a slow request would turn into a 401.
-const PREVIEW_TOKEN_TTL_MS = 5 * 60 * 1000
-const PREVIEW_TOKEN_SAFETY_MS = 45 * 1000
-const previewTokenCache = new Map()
-
-function cachedPreviewToken(fileId) {
-  if (!fileId) return null
-  const entry = previewTokenCache.get(fileId)
-  if (!entry) return null
-  if (entry.expiresAt - Date.now() <= PREVIEW_TOKEN_SAFETY_MS) {
-    previewTokenCache.delete(fileId)
-    return null
-  }
-  return entry.token
-}
-
-function rememberPreviewToken(fileId, token, expiresIn) {
-  const seconds = Number(expiresIn)
-  const ttl = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : PREVIEW_TOKEN_TTL_MS
-  previewTokenCache.set(fileId, { token, expiresAt: Date.now() + ttl })
-}
-
-// Fetch a token before its file is opened. Failures are silent: this is only
-// an optimisation, and the real request will surface any error.
-function warmPreviewToken(fileId) {
-  if (!fileId || cachedPreviewToken(fileId)) return
-  fileApi.previewToken(fileId)
-    .then((res) => {
-      const token = res.data?.token
-      if (token) rememberPreviewToken(fileId, token, res.data?.expires_in)
-    })
-    .catch(() => {})
 }
 
 // The width the image viewer asks the server for, in device pixels. A photo is

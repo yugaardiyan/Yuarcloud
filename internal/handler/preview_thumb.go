@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -31,6 +33,16 @@ const maxThumbSourceBytes = 80 << 20 // 80 MiB
 // a folder of them at once is not.
 const maxConcurrentRenders = 4
 
+// previewCacheRetention is how long a generated preview is kept during a sweep.
+// A preview is regenerated on demand, so an entry older than this is only ever
+// costing disk.
+const previewCacheRetention = 30 * 24 * time.Hour
+
+// previewSweepInterval throttles the sweep. It runs opportunistically on a
+// cache write at most this often, so there is no background job whose lifetime
+// has to be owned elsewhere.
+const previewSweepInterval = time.Hour
+
 // ThumbService renders and caches downscaled image previews.
 //
 // A nil *ThumbService is valid and means "unavailable": ServeThumb returns
@@ -41,6 +53,9 @@ type ThumbService struct {
 	store    storage.StorageBackend
 	dir      string
 	renderer *imageproc.Renderer
+	// lastSweep holds the unix-nanosecond time of the last cache sweep. Read
+	// and swapped without a lock; 0 means "never swept".
+	lastSweep atomic.Int64
 }
 
 // DefaultPreviewCacheDir is where generated previews live: a sibling of the
@@ -87,6 +102,9 @@ func (s *ThumbService) ServeThumb(c *gin.Context, file *model.File, width int, c
 	if width == 0 || file.Size > maxThumbSourceBytes {
 		return false
 	}
+	// Snap to a fixed tier so the cache holds a handful of sizes per image
+	// rather than one file per requested width.
+	width = imageproc.ClosestWidth(width)
 
 	outMime := imageproc.OutputMime(file.MimeType)
 	data, err := os.ReadFile(s.cachePath(file, width, outMime))
@@ -177,6 +195,61 @@ func (s *ThumbService) writeCache(file *model.File, width int, mime string, data
 			continue
 		}
 		os.Remove(filepath.Join(dir, name)) //nolint:errcheck
+	}
+
+	s.maybeSweep()
+}
+
+// maybeSweep drops previews that have outlived previewCacheRetention, at most
+// once per previewSweepInterval. It runs off a cache write rather than a
+// background goroutine so the cache stays self-limiting the same way the rate
+// limiter does — no job to start, drain or stop.
+func (s *ThumbService) maybeSweep() {
+	now := time.Now()
+	last := s.lastSweep.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < previewSweepInterval {
+		return
+	}
+	// One writer wins the interval; the rest return without walking.
+	if !s.lastSweep.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	s.sweep(now)
+}
+
+// sweep walks each file's cache directory and removes entries older than the
+// retention window, plus the directory itself once it is empty. Scoped to the
+// preview cache: it never touches the storage root, the trash or the chunks.
+func (s *ThumbService) sweep(now time.Time) {
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-previewCacheRetention)
+	for _, entry := range files {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(s.dir, entry.Name())
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		remaining := 0
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			if info.ModTime().Before(cutoff) {
+				os.Remove(filepath.Join(dir, e.Name())) //nolint:errcheck
+				continue
+			}
+			remaining++
+		}
+		if remaining == 0 {
+			os.Remove(dir) //nolint:errcheck
+		}
 	}
 }
 

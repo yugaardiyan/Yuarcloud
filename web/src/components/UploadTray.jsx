@@ -1,6 +1,6 @@
 import { X, ChevronDown, ChevronUp, CheckCircle, AlertCircle, XCircle, FolderUp, FileUp } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useFiles } from '../context/FileContext'
+import { useUploads } from '../context/FileContext'
 import { useWakeLock } from '../hooks/useWakeLock'
 import { useUploadGuard } from '../hooks/useUploadGuard'
 import { formatBytes } from '../utils/helpers'
@@ -11,7 +11,7 @@ export default function UploadTray() {
   const {
     uploads, clearUploads, cancelUpload,
     resumableUploads, resumeUploads, discardResumableUploads,
-  } = useFiles()
+  } = useUploads()
 
   // Collapsing the panel keeps the batch running while giving the corner back.
   // A fresh batch always opens it again, so a new upload is never started hidden.
@@ -124,7 +124,7 @@ export default function UploadTray() {
               left, the X would clear an already-empty list and appear dead; the
               prompt's own Discard is the way out of that state. */}
           {uploads.length > 0 && (
-            <button className="icon-close" onClick={clearUploads} aria-label="Dismiss">
+            <button className="icon-close icon-close-danger" onClick={clearUploads} aria-label="Dismiss">
               <X size={15} />
             </button>
           )}

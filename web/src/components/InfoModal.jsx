@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
-import { FileIcon, iconClassFor } from './FileIcon'
+import { iconClassFor } from './FileIcon'
+import FileThumb from './FileThumb'
 import { formatBytes, formatDate } from '../utils/helpers'
 import { claimKeyboard } from '../utils/keyboardOwner'
 
@@ -43,7 +44,7 @@ export default function InfoModal({ file, onClose }) {
       <div className="modal info-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header info-head">
           <span className={`file-icon ${iconClassFor(file)} info-glyph`}>
-            <FileIcon item={file} />
+            <FileThumb item={file} />
           </span>
           <h2 className="modal-title info-title" id="info-title" title={file.name}>
             {file.name}

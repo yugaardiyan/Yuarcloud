@@ -12,6 +12,7 @@ logs/
 
 # Config (keep example)
 configs/config.yaml
+configs/preview.yaml
 .env
 .env.local
 

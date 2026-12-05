@@ -62,6 +62,9 @@ func (h *ShareHandler) CreateShare(c *gin.Context) {
 		ExpiryDays int         `json:"expiry_days"`
 		MaxViews   int         `json:"max_views"`
 		Permission string      `json:"permission"`
+		// UploadPolicy is "anyone" (default) or "users"; only meaningful on a
+		// write share. The service normalises anything else to "anyone".
+		UploadPolicy string `json:"upload_policy"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -134,7 +137,7 @@ func (h *ShareHandler) CreateShare(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	shareLink, err := h.shareService.CreateShareFiles(ctx, userID, ids, req.Password, req.ExpiryDays, req.MaxViews, req.Permission)
+	shareLink, err := h.shareService.CreateShareFiles(ctx, userID, ids, req.Password, req.ExpiryDays, req.MaxViews, req.Permission, req.UploadPolicy)
 	if err != nil {
 		if err == share.ErrShareAlreadyExists {
 			c.JSON(http.StatusConflict, gin.H{"error": "a share link already exists for one of these items. Delete it first."})
@@ -159,20 +162,21 @@ func (h *ShareHandler) CreateShare(c *gin.Context) {
 	logAudit(h.db, c, userID, "create_share", "share", &shareLink.ID, auditText)
 
 	c.JSON(http.StatusCreated, model.ShareLinkResponse{
-		ID:          shareLink.ID,
-		FileID:      shareLink.FileID,
-		ItemCount:   len(ids),
-		FileName:    displayName,
-		Token:       shareLink.Token,
-		URL:         url,
-		ExpiresAt:   shareLink.ExpiresAt,
-		MaxViews:    shareLink.MaxViews,
-		ViewCount:   shareLink.ViewCount,
-		IsActive:    shareLink.IsActive,
-		Permission:  shareLink.Permission,
-		Status:      share.Status(shareLink),
-		HasPassword: shareLink.PasswordHash != "",
-		CreatedAt:   shareLink.CreatedAt,
+		ID:           shareLink.ID,
+		FileID:       shareLink.FileID,
+		ItemCount:    len(ids),
+		FileName:     displayName,
+		Token:        shareLink.Token,
+		URL:          url,
+		ExpiresAt:    shareLink.ExpiresAt,
+		MaxViews:     shareLink.MaxViews,
+		ViewCount:    shareLink.ViewCount,
+		IsActive:     shareLink.IsActive,
+		Permission:   shareLink.Permission,
+		Status:       share.Status(shareLink),
+		HasPassword:  shareLink.PasswordHash != "",
+		UploadPolicy: shareLink.UploadPolicy,
+		CreatedAt:    shareLink.CreatedAt,
 	})
 }
 
@@ -212,20 +216,21 @@ func (h *ShareHandler) GetShares(c *gin.Context) {
 	for _, s := range shares {
 		name, count := shareDisplayName(s)
 		response = append(response, model.ShareLinkResponse{
-			ID:          s.ID,
-			FileID:      s.FileID,
-			ItemCount:   count,
-			FileName:    name,
-			Token:       s.Token,
-			URL:         h.shareService.ShareURL(s.Token, c.Request),
-			ExpiresAt:   s.ExpiresAt,
-			MaxViews:    s.MaxViews,
-			ViewCount:   s.ViewCount,
-			IsActive:    s.IsActive,
-			Permission:  s.Permission,
-			Status:      share.Status(s),
-			HasPassword: s.PasswordHash != "",
-			CreatedAt:   s.CreatedAt,
+			ID:           s.ID,
+			FileID:       s.FileID,
+			ItemCount:    count,
+			FileName:     name,
+			Token:        s.Token,
+			URL:          h.shareService.ShareURL(s.Token, c.Request),
+			ExpiresAt:    s.ExpiresAt,
+			MaxViews:     s.MaxViews,
+			ViewCount:    s.ViewCount,
+			IsActive:     s.IsActive,
+			Permission:   s.Permission,
+			Status:       share.Status(s),
+			HasPassword:  s.PasswordHash != "",
+			UploadPolicy: s.UploadPolicy,
+			CreatedAt:    s.CreatedAt,
 		})
 	}
 
@@ -319,6 +324,14 @@ func (h *ShareHandler) AccessShare(c *gin.Context) {
 	// the browse endpoint uses for the children of any folder.
 	foldersFirst(files)
 
+	// Whether uploads are open to this caller: a write link, plus either an
+	// open policy or a signed-in account for a "users" link. Computed here so
+	// the page can draw a sign-in affordance instead of a dropzone that would
+	// only 401 when the visitor tried it.
+	_, authed := middleware.GetUserID(c)
+	uploadAllowed := shareLink.Permission == share.PermissionWrite &&
+		(shareLink.UploadPolicy != share.UploadPolicyUsers || authed)
+
 	// The whole set travels with the card so a multi-item link can render its
 	// list immediately, without a second round trip or a special endpoint.
 	items := make([]model.FileResponse, 0, len(files))
@@ -331,21 +344,26 @@ func (h *ShareHandler) AccessShare(c *gin.Context) {
 		"file":   items[0],
 		"items":  items,
 		"bundle": len(files) > 1,
+		// upload_allowed reflects this request's identity, so a "users" link
+		// shows the dropzone to a signed-in visitor and a sign-in prompt to
+		// everyone else.
+		"upload_allowed": uploadAllowed,
 		"share": model.ShareLinkResponse{
-			ID:          shareLink.ID,
-			FileID:      shareLink.FileID,
-			ItemCount:   count,
-			FileName:    name,
-			Token:       shareLink.Token,
-			URL:         h.shareService.ShareURL(shareLink.Token, c.Request),
-			ExpiresAt:   shareLink.ExpiresAt,
-			MaxViews:    shareLink.MaxViews,
-			ViewCount:   shareLink.ViewCount,
-			IsActive:    shareLink.IsActive,
-			Permission:  shareLink.Permission,
-			Status:      share.Status(shareLink),
-			HasPassword: shareLink.PasswordHash != "",
-			CreatedAt:   shareLink.CreatedAt,
+			ID:           shareLink.ID,
+			FileID:       shareLink.FileID,
+			ItemCount:    count,
+			FileName:     name,
+			Token:        shareLink.Token,
+			URL:          h.shareService.ShareURL(shareLink.Token, c.Request),
+			ExpiresAt:    shareLink.ExpiresAt,
+			MaxViews:     shareLink.MaxViews,
+			ViewCount:    shareLink.ViewCount,
+			IsActive:     shareLink.IsActive,
+			Permission:   shareLink.Permission,
+			Status:       share.Status(shareLink),
+			HasPassword:  shareLink.PasswordHash != "",
+			UploadPolicy: shareLink.UploadPolicy,
+			CreatedAt:    shareLink.CreatedAt,
 		},
 	})
 }
@@ -547,6 +565,9 @@ func (h *ShareHandler) ShareUpload(c *gin.Context) {
 	}
 	if !shareLink.File.IsDir {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "share target is not a folder"})
+		return
+	}
+	if !guestUploadAllowed(c, shareLink) {
 		return
 	}
 

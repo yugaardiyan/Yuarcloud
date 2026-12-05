@@ -73,16 +73,24 @@ func (h *FileHandler) ListTrash(c *gin.Context) {
 	// location is inside the parent's. Judging by path hid it from the list
 	// entirely, so it could never be restored — and emptying the trash then
 	// removed it without the user ever being offered the chance.
+	// The trashed items' own folders are indexed once, then each row decides
+	// containment by testing its ancestors against that set. Building the
+	// prefix inside a nested loop made this page quadratic in the size of the
+	// trash and allocated a fresh string for every comparison.
+	trashFolders := make(map[string]struct{}, len(files))
+	for i := range files {
+		trashFolders[trashPrefixFor(files[i].ID)] = struct{}{}
+	}
+
 	topLevel := make([]model.File, 0, len(files))
 	for i := range files {
 		item := &files[i]
 
 		nested := false
-		for j := range files {
-			if j == i {
-				continue
-			}
-			if strings.HasPrefix(item.Path, trashPrefixFor(files[j].ID)+"/") {
+		// A trash folder is exactly "<trashRoot>/<id>", so at most one
+		// ancestor of item.Path can be one. Walk up and test the set.
+		for p := path.Dir(item.Path); p != "." && p != "/" && p != trashRoot; p = path.Dir(p) {
+			if _, ok := trashFolders[p]; ok {
 				nested = true
 				break
 			}

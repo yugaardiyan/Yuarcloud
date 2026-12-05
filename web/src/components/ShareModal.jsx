@@ -34,6 +34,14 @@ const PERMISSION = {
   write: { label: 'Edit', icon: Upload },
 }
 
+// Who a "write" link accepts files from. "anyone" is the historical behaviour;
+// "users" keeps the link but requires a signed-in account. Short labels keep
+// the picker one compact row.
+const UPLOAD_POLICY = {
+  anyone: { label: 'Anyone' },
+  users: { label: 'Signed-in users' },
+}
+
 export default function ShareModal({ fileId, fileIds, fileName, isDir = false, onClose, onCreated }) {
   // A multi-item share sends its whole set and opens one public page listing
   // all of it. The single-item form keeps sending file_id, so older callers
@@ -59,6 +67,7 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
     password: '',
     expiryDays: 7,
     permission: 'read',
+    uploadPolicy: 'anyone',
   })
   const [formErrors, setFormErrors] = useState({})
   const [copySuccess, setCopySuccess] = useState(null)
@@ -140,9 +149,10 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
         password: formData.password || undefined,
         expiry_days: formData.expiryDays,
         permission: canWrite ? formData.permission : 'read',
+        upload_policy: formData.uploadPolicy,
       })
       toast.success('Share link created')
-      setFormData({ password: '', expiryDays: 7, permission: 'read' })
+      setFormData({ password: '', expiryDays: 7, permission: 'read', uploadPolicy: 'anyone' })
       await loadShares()
       onCreated?.()
     } catch (error) {
@@ -239,6 +249,12 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
                         <PermIcon size={13} />
                         {perm.label}
                       </span>
+                      {share.permission === 'write' && (
+                        <span title="Who may upload">
+                          <Upload size={12} />
+                          {share.upload_policy === 'users' ? 'Signed-in uploads' : 'Open uploads'}
+                        </span>
+                      )}
                       <span>
                         <Calendar size={12} />
                         {share.expires_at ? `Expires ${formatDate(share.expires_at)}` : 'Never expires'}
@@ -321,35 +337,53 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4, color: 'var(--text-primary)' }}>
                   Access
                 </label>
-                <div className="share-perm-picker" role="radiogroup" aria-label="Access permission">
+                <div className="share-segmented" role="radiogroup" aria-label="Access permission">
                   {[
-                    { value: 'read', label: 'View', icon: Eye, desc: 'Visitors can view and download.' },
-                    { value: 'write', label: 'Edit', icon: Upload, desc: canWrite ? 'Visitors can also upload into this folder.' : (isMulti ? 'Available for a single folder only.' : 'Available for folders only.') },
+                    { value: 'read', label: 'View' },
+                    // Edit is only offered for a single folder; the reason stays
+                    // reachable as a tooltip now that the card carries no caption.
+                    { value: 'write', label: 'Edit', disabled: !canWrite, desc: canWrite ? 'Visitors can also upload into this folder.' : (isMulti ? 'Available for a single folder only.' : 'Available for folders only.') },
                   ].map((opt) => {
-                    const Icon = opt.icon
                     const active = formData.permission === opt.value
-                    const disabled = opt.value === 'write' && !canWrite
                     return (
                       <button
                         key={opt.value}
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        disabled={disabled}
-                        className={`share-perm-option ${active ? 'is-active' : ''}`}
-                        onClick={() => !disabled && setFormData((prev) => ({ ...prev, permission: opt.value }))}
+                        disabled={opt.disabled}
+                        className={`share-segment ${active ? 'is-active' : ''}`}
+                        onClick={() => !opt.disabled && setFormData((prev) => ({ ...prev, permission: opt.value }))}
                         title={opt.desc}
                       >
-                        <Icon size={16} />
-                        <span>
-                          <strong>{opt.label}</strong>
-                          <small>{opt.desc}</small>
-                        </span>
+                        {opt.label}
                       </button>
                     )
                   })}
                 </div>
               </div>
+
+              {canWrite && formData.permission === 'write' && (
+                <div>
+                  <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    Who can upload
+                  </label>
+                  <div className="share-segmented" role="radiogroup" aria-label="Who can upload">
+                    {Object.entries(UPLOAD_POLICY).map(([value, opt]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={formData.uploadPolicy === value}
+                        className={`share-segment ${formData.uploadPolicy === value ? 'is-active' : ''}`}
+                        onClick={() => setFormData((prev) => ({ ...prev, uploadPolicy: value }))}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="modal-footer" style={{ padding: 0, border: 'none' }}>
                 <button type="button" className="btn btn-secondary" onClick={onClose}>

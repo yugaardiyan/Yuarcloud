@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFiles, driveHref } from '../context/FileContext'
 import { useNavigate } from 'react-router-dom'
 import ShareModal from './ShareModal'
@@ -52,11 +52,16 @@ export default function ContextMenuProvider({ children }) {
 
   const closeMenu = useCallback(() => setMenu((p) => ({ ...p, visible: false })), [])
 
+  // Mirrors menu.visible so the window-level scroll/resize handler below can
+  // bail out without holding a fresh closure or re-subscribing on every change.
+  const menuVisibleRef = useRef(false)
+
   // An open menu owns the keyboard too — otherwise Drive's own Delete shortcut
   // fires while the menu is on screen and moves the highlighted entries to the
   // trash behind it. Keyed on visibility rather than mounted, because the menu
   // element is rendered persistently and only shown.
   useEffect(() => {
+    menuVisibleRef.current = menu.visible
     if (!menu.visible) return undefined
     const release = claimKeyboard('context-menu')
     return release
@@ -115,7 +120,7 @@ export default function ContextMenuProvider({ children }) {
       closeMenu()
     }
     const onKey = (e) => { if (e.key === 'Escape') closeMenu() }
-    const onReflow = () => closeMenu()
+    const onReflow = () => { if (menuVisibleRef.current) closeMenu() }
 
     document.addEventListener('click', onClick)
     document.addEventListener('contextmenu', onClick)
@@ -555,7 +560,7 @@ export default function ContextMenuProvider({ children }) {
         : fileMenuItems,
   )
 
-  const value = { openMenu, openEmptyMenu, closeMenu }
+  const value = useMemo(() => ({ openMenu, openEmptyMenu, closeMenu }), [openMenu, openEmptyMenu, closeMenu])
 
   return (
     <ContextMenuContext.Provider value={value}>

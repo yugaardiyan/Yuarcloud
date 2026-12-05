@@ -131,11 +131,17 @@ type ShareLink struct {
 	ViewCount    int        `gorm:"default:0" json:"view_count"`
 	IsActive     bool       `gorm:"default:true;index" json:"is_active"`
 	// Permission is "read" (default) or "write". A "write" share on a
-	// folder lets visitors upload into it without an account.
-	Permission string         `gorm:"size:20;default:'read'" json:"permission"`
-	CreatedAt  time.Time      `json:"created_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
-	DeletedAt  gorm.DeletedAt `gorm:"index" json:"-"`
+	// folder lets visitors upload into it.
+	Permission string `gorm:"size:20;default:'read'" json:"permission"`
+	// UploadPolicy narrows who a "write" link accepts files from: "anyone"
+	// (the default — anyone holding the link, account or not) or "users"
+	// (only signed-in accounts). It is meaningless on a read link and stored
+	// as "anyone" there. Empty is read as "anyone" for rows written before the
+	// column existed.
+	UploadPolicy string         `gorm:"size:20;default:'anyone'" json:"upload_policy"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+	DeletedAt    gorm.DeletedAt `gorm:"index" json:"-"`
 
 	// Relations
 	User User `gorm:"foreignKey:UserID" json:"-"`
@@ -367,9 +373,12 @@ type ShareLinkResponse struct {
 	Permission string     `json:"permission"`
 	// Status is one of share.StatusActive / StatusInactive / StatusExpired /
 	// StatusLimitNeeded, so the UI does not re-derive the rules.
-	Status      string    `json:"status"`
-	HasPassword bool      `json:"has_password"`
-	CreatedAt   time.Time `json:"created_at"`
+	Status      string `json:"status"`
+	HasPassword bool   `json:"has_password"`
+	// UploadPolicy is reflected back so the owner's dialog can show, and the
+	// public page can announce, who may upload through a write link.
+	UploadPolicy string    `json:"upload_policy"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type StorageStats struct {

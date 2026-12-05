@@ -47,6 +47,27 @@ func AuthMiddleware(authService *auth.AuthService) gin.HandlerFunc {
 	}
 }
 
+// OptionalAuthMiddleware records the caller when a valid bearer token is
+// present, and otherwise lets the request through untouched.
+//
+// It sits on the public share routes so a "write" link can tell an anonymous
+// visitor from a signed-in one without the read, download, preview and browse
+// endpoints — which must stay open to anyone holding the link — starting to
+// demand a token. A token that is missing, malformed or expired is not an
+// error here: the endpoint itself decides whether that matters.
+func OptionalAuthMiddleware(authService *auth.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if header := c.GetHeader("Authorization"); header != "" {
+			if tokenString, err := authService.ExtractTokenFromHeader(header); err == nil {
+				if claims, err := authService.ValidateToken(tokenString); err == nil {
+					setClaims(c, claims)
+				}
+			}
+		}
+		c.Next()
+	}
+}
+
 // AuthPreviewMiddleware guards the inline preview routes.
 //
 // A browser hands <img>, <video>, <audio> and <iframe> a bare URL and cannot

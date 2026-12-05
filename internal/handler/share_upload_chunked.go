@@ -70,12 +70,39 @@ func (h *ShareHandler) shareUploadContext(c *gin.Context) bool {
 		return false
 	}
 
+	// Check who may upload before the owner's id is parked on the request: the
+	// visitor's identity is only readable until the lines below replace it.
+	if !guestUploadAllowed(c, link) {
+		return false
+	}
+
 	// A visitor has no account, so both facts the upload engine needs come from
 	// the link: the bytes belong to its owner, and the only tree the request can
 	// name is the shared folder.
 	c.Set(middleware.UserIDContextKey, link.UserID)
 	c.Set(middleware.ScopeContextKey, scope.New(link.File.Path))
 	return true
+}
+
+// guestUploadAllowed reports whether the caller may upload through this link.
+// A "write" link is open to anyone by default; a "users" link requires a
+// session, which the optional-auth middleware on the public routes records.
+//
+// A false return has already written the 401 the client keys off — the
+// login_required flag tells the frontend this is "sign in", not an expired
+// session to refresh or a share password to ask for.
+func guestUploadAllowed(c *gin.Context, link *model.ShareLink) bool {
+	if link.Permission != share.PermissionWrite || link.UploadPolicy != share.UploadPolicyUsers {
+		return true
+	}
+	if _, ok := middleware.GetUserID(c); ok {
+		return true
+	}
+	c.JSON(http.StatusUnauthorized, gin.H{
+		"error":          "sign in to upload to this link",
+		"login_required": true,
+	})
+	return false
 }
 
 // shareUploadSession additionally confines an operation on an existing upload
