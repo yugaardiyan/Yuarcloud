@@ -4,8 +4,12 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/yuarcloud/yuarcloud/internal/model"
 )
 
 // Query fragments shared by more than one file: LIKE escaping, subtree
@@ -80,4 +84,33 @@ func parentDir(p string) string {
 		return ""
 	}
 	return d
+}
+
+// subtreePathExpr builds the SQL that swaps a row's root prefix for newRoot:
+//
+//	newRoot || substr(path, len(root) + 1)
+//
+// It is deliberately not Go-side surgery per row: one UPDATE can apply it to a
+// whole subtree, which is what turns a rename or move from a statement per
+// descendant into a single statement.
+//
+// substr is character-indexed on both SQLite and Postgres, so the offset is
+// counted in runes rather than bytes — a root whose name holds a multi-byte
+// character would otherwise be split mid-character and produce a path that no
+// longer matches the bytes on disk.
+func subtreePathExpr(root, newRoot string) clause.Expr {
+	return gorm.Expr("? || substr(path, ?)", newRoot, utf8.RuneCountInString(root)+1)
+}
+
+// rewriteDescendantPaths swaps the prefix of every row strictly below root for
+// newRoot in one UPDATE. Strictly below: the root row is the caller's to update
+// (its name as well as its path), so this must not touch it.
+//
+// The LIKE carries the ESCAPE clause for the same reason subtreeMatch does — a
+// root containing `_`, `%` or `\` is otherwise matched as a pattern and the
+// subtree is silently missed.
+func rewriteDescendantPaths(q *gorm.DB, root, newRoot string) *gorm.DB {
+	return q.Model(&model.File{}).
+		Where("path LIKE ? ESCAPE '\\'", escapeLike(root)+"/%").
+		Update("path", subtreePathExpr(root, newRoot))
 }

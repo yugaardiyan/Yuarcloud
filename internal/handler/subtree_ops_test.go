@@ -257,3 +257,124 @@ func TestCopyDoesNotCloneTheSourceOntoItself(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+// A rename rewrites descendant paths with a prefix swap the database evaluates,
+// and that swap counts characters, not bytes. A folder whose name holds a
+// multi-byte character is where the two differ: a byte offset lands
+// mid-character, and every rewritten path silently stops matching the bytes on
+// disk.
+func TestRenameRewritesMultibytePrefix(t *testing.T) {
+	h, root, users := subtreeHarness(t)
+
+	const folder, child = "döc", "döc/sub/fïle.txt"
+	if err := os.MkdirAll(filepath.Join(root, "döc", "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, child), []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	dir := model.File{UserID: users[0].ID, Name: "döc", Path: folder, IsDir: true, StoragePath: folder}
+	if err := h.db.Create(&dir).Error; err != nil {
+		t.Fatalf("create dir: %v", err)
+	}
+	file := model.File{UserID: users[0].ID, Name: "fïle.txt", Path: child, Size: 5, StoragePath: child}
+	if err := h.db.Create(&file).Error; err != nil {
+		t.Fatalf("create file: %v", err)
+	}
+
+	rec := act(t, h, http.MethodPatch, "/"+dir.ID.String()+"/rename", users[0], `{"name":"archive"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename -> %d %s", rec.Code, rec.Body.String())
+	}
+
+	var moved model.File
+	if err := h.db.First(&moved, "id = ?", file.ID).Error; err != nil {
+		t.Fatalf("reload child: %v", err)
+	}
+	if moved.Path != "archive/sub/fïle.txt" {
+		t.Errorf("child path = %q, want %q", moved.Path, "archive/sub/fïle.txt")
+	}
+}
+
+// Trashing a folder rewrites the whole subtree — the root row and every
+// descendant — in one statement, and original_path has to capture each row's
+// *old* path so a restore can put it back. The single UPDATE writes path and
+// reads it for original_path at once, so this checks the two did not race.
+func TestTrashAndRestoreRewriteTheWholeSubtree(t *testing.T) {
+	h, root, users := subtreeHarness(t)
+	folder := seedSharedFolder(t, h, root, users)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set(middleware.UserIDContextKey, users[0].ID)
+	c.Set(middleware.RoleContextKey, users[0].Role)
+	c.Set(middleware.ScopeContextKey, scope.New(""))
+
+	if err := h.MoveToTrashRecord(c, users[0].ID, &folder); err != nil {
+		t.Fatalf("trash: %v", err)
+	}
+
+	prefix := trashPrefixFor(folder.ID)
+
+	var rootRow model.File
+	if err := h.db.First(&rootRow, "id = ?", folder.ID).Error; err != nil {
+		t.Fatalf("reload root: %v", err)
+	}
+	if rootRow.Path != prefix {
+		t.Errorf("root path = %q, want %q", rootRow.Path, prefix)
+	}
+	if !rootRow.IsTrashed {
+		t.Errorf("root row is not marked trashed")
+	}
+	if rootRow.OriginalPath != "proj" {
+		t.Errorf("root original_path = %q, want %q", rootRow.OriginalPath, "proj")
+	}
+
+	for _, u := range users {
+		old := "proj/f-" + u.Username + ".txt"
+		want := prefix + "/f-" + u.Username + ".txt"
+		var row model.File
+		if err := h.db.First(&row, "path = ?", want).Error; err != nil {
+			t.Errorf("%s's child is not at %q: %v", u.Username, want, err)
+			continue
+		}
+		if !row.IsTrashed {
+			t.Errorf("%s's child is not marked trashed", u.Username)
+		}
+		if row.OriginalPath != old {
+			t.Errorf("%s's child original_path = %q, want %q", u.Username, row.OriginalPath, old)
+		}
+	}
+
+	// Now bring it back: one UPDATE driven by each row's stored original_path
+	// has to return the whole subtree to where it was and clear the trash state.
+	rw := httptest.NewRecorder()
+	rc, _ := gin.CreateTestContext(rw)
+	rc.Request = httptest.NewRequest(http.MethodPost, "/"+folder.ID.String()+"/restore", nil)
+	rc.Params = gin.Params{{Key: "id", Value: folder.ID.String()}}
+	rc.Set(middleware.UserIDContextKey, users[0].ID)
+	rc.Set(middleware.RoleContextKey, users[0].Role)
+	rc.Set(middleware.ScopeContextKey, scope.New(""))
+	h.RestoreFromTrash(rc)
+	if rw.Code != http.StatusOK {
+		t.Fatalf("restore -> %d %s", rw.Code, rw.Body.String())
+	}
+
+	if err := h.db.First(&rootRow, "id = ?", folder.ID).Error; err != nil {
+		t.Fatalf("reload restored root: %v", err)
+	}
+	if rootRow.Path != "proj" || rootRow.IsTrashed || rootRow.OriginalPath != "" {
+		t.Errorf("root came back as path=%q trashed=%v original=%q", rootRow.Path, rootRow.IsTrashed, rootRow.OriginalPath)
+	}
+	for _, u := range users {
+		want := "proj/f-" + u.Username + ".txt"
+		var row model.File
+		if err := h.db.First(&row, "path = ?", want).Error; err != nil {
+			t.Errorf("%s's child is not back at %q: %v", u.Username, want, err)
+			continue
+		}
+		if row.IsTrashed || row.OriginalPath != "" {
+			t.Errorf("%s's child still carries trash state", u.Username)
+		}
+	}
+}

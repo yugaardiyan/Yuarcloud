@@ -43,11 +43,12 @@ Putaran implementasi lanjutan sesudah audit ini mengerjakan temuan berikut (semu
 - **P7 — diperbaiki.** Lebar pratinjau di-snap ke tier tetap (`imageproc.ClosestWidth`, tes `imageproc_test.go`) dan cache disapu berkala-diri (`preview_thumb.go`).
 - **P11 — diperbaiki.** sha256 assembly hanya dihitung bila klien mengirim checksum (`internal/storage/local_chunked.go`).
 - **P12 — diperbaiki.** Listener `scroll`/`resize` global kini bail saat menu tak terlihat, dan nilai `ContextMenuContext` di-`useMemo` (`web/src/components/ContextMenuProvider.jsx`).
+- **P8 — diperbaiki.** Operasi subtree tidak lagi menulis satu baris per perintah: rename dan move memakai satu `UPDATE` prefix-swap (`subtreePathExpr`/`rewriteDescendantPaths`), trash dan restore menulis seluruh subtree — termasuk akarnya — dalam satu `UPDATE`, dan copy memakai `CreateInBatches` (`internal/handler/file_query.go`, `file_rename.go`, `file_trash.go`). Tes menambah kasus nama multi-byte dan subtree trash (`subtree_ops_test.go`).
 
 Sengaja **belum** diubah agar tetap bedah dan aman:
 
 - **P2** — butuh decoder ber-skala (dependensi baru) atau preview turunan; didokumentasikan saja.
-- **P8, P9, P10, P13, P14, P15, P16** — tetap sebagai rekomendasi; lihat catatan masing-masing.
+- **P9, P10, P13, P14, P15, P16** — tetap sebagai rekomendasi; lihat catatan masing-masing.
 - **P5** — ternyata **sudah** ditangani di kode (`liftTransferDeadlines`); tidak ada perubahan (lihat di bawah).
 
 ---
@@ -162,6 +163,7 @@ for _, d := range descendants {                                  // copy
 ```
 - Dampak: subtree besar (folder dalam) → ribuan round-trip DB dalam satu transaksi; lambat dan menahan kunci tulis SQLite lebih lama.
 - Perbaikan: satu `UPDATE` dengan penggantian prefix (mis. `substr`/`||`), atau batch per-N baris.
+- Status: **diperbaiki** untuk rename, move, copy, trash, dan restore. Rename/move/trash/restore memakai satu `UPDATE` prefix-swap yang menghitung offset dalam *rune* (bukan byte) supaya nama multi-byte tidak terbelah — penting karena `substr` di SQLite maupun Postgres menghitung karakter; copy memakai `CreateInBatches`. `DeletePermanently`/`EmptyTrash` sudah batch sejak awal. Lihat **Status perbaikan**.
 
 ### P9. Pencarian memakai wildcard di depan
 - Lokasi: `internal/handler/file_listing.go:37-44`.
@@ -173,6 +175,7 @@ pattern := "%" + escapeLike(query) + "%"
 - Fakta: `%q%` tidak bisa memakai indeks `name` (tidak ada indeks `name` pun). Dibatasi `limit` dan scope, tetapi tetap full scan dalam scope pengguna.
 - Dampak: akun dengan banyak berkas → pencarian makin lambat seiring jumlah baris.
 - Perbaikan: FTS5 (SQLite) / trigram, atau minimal dokumentasikan batas ukuran.
+- Status: **belum** — perbaikan sejati butuh FTS5/trigram yang berbeda per dialek; tetap rekomendasi, bukan perubahan kode.
 
 ### P10. `FolderTree` memuat seluruh folder scope setiap picker dibuka
 - Lokasi: `internal/handler/file_listing.go:72-76`.
@@ -264,7 +267,7 @@ import('mammoth/mammoth.browser').then((m) => m.convertToHtml({ arrayBuffer: dat
 2. **Kompresi respons (P3)** — ✅ middleware gzip, rute transfer di-skip.
 3. **Re-render frontend (P6, P12)** — ✅ P6 (pisah context) + P12 (guard scroll listener + memoize value).
 4. **Timeout transfer (P5)** — ✅ ternyata sudah tertangani (`liftTransferDeadlines`); audit awal keliru menandainya.
-5. **DB (P4, P8, P9, P11)** — ✅ P4 + P11. ⏳ P8, P9 tetap rekomendasi.
+5. **DB (P4, P8, P9, P11)** — ✅ P4 + P8 + P11. ⏳ P9 (butuh FTS5/trigram lintas-dialek).
 
 ---
 

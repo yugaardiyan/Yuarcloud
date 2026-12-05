@@ -267,43 +267,35 @@ func (h *FileHandler) MoveToTrashRecord(c *gin.Context, userID uuid.UUID, file *
 
 	now := time.Now()
 
-	// Read the subtree before anything rewrites it.
-	//
-	// Both the quota release and the row rewrites are expressed in terms of the
-	// rows' *live* paths, so whichever runs first destroys the other's input.
-	// Releasing after the loop found nothing — every row had already moved
-	// under .yuarcloud-trash/ — so trashing released no quota at all and
+	// Quota release and the row rewrites are both expressed in terms of the
+	// rows' *live* paths, so the release runs first: it matches on the path
+	// prefix, and once the rows move under .yuarcloud-trash/ there is nothing
+	// left to match. Releasing afterwards used to release no quota at all, so
 	// used_bytes ratcheted upward until the account could not upload again.
-	descendants := h.descendantsOf(userID, originalPath)
-
+	//
 	// Quota stops counting trashed bytes, credited to each uploader rather than
 	// to whoever happened to press the button.
 	h.releaseSubtreeUsage(originalPath, -1)
 
 	// One transaction with every row checked, and the disk rolled back if it
-	// fails. The descendant writes were separate and unchecked, so a failure
-	// part-way through left a subtree split across the live tree and the trash
-	// folder — some rows marked trashed at their old path, some not marked at
-	// their new one, and bytes in neither place.
+	// fails. The old code wrote one row at a time, so a failure part-way through
+	// left a subtree split across the live tree and the trash folder — some rows
+	// marked trashed at their old path, some not marked at their new one, and
+	// bytes in neither place.
 	err := h.db.Transaction(func(tx *gorm.DB) error {
-		// The single on-disk rename already relocated the whole subtree into
-		// `prefix`; only the paths need rewriting.
-		for _, d := range descendants {
-			if e := tx.Model(&model.File{}).Where("id = ?", d.ID).Updates(map[string]interface{}{
+		// One prefix-swap UPDATE covers the whole subtree, the root row
+		// included. `original_path` is filled from each row's live path in the
+		// same statement: SQL evaluates every right-hand side against the old
+		// row, so the trashed path and the path it came from are captured
+		// together.
+		return tx.Model(&model.File{}).
+			Where("path = ? OR path LIKE ? ESCAPE '\\'", originalPath, escapeLike(originalPath)+"/%").
+			Updates(map[string]interface{}{
 				"is_trashed":    true,
 				"trashed_at":    now,
-				"original_path": d.Path,
-				"path":          prefix + strings.TrimPrefix(d.Path, originalPath),
-			}).Error; e != nil {
-				return e
-			}
-		}
-		return tx.Model(file).Updates(map[string]interface{}{
-			"is_trashed":    true,
-			"trashed_at":    now,
-			"original_path": originalPath,
-			"path":          newPath,
-		}).Error
+				"original_path": gorm.Expr("path"),
+				"path":          subtreePathExpr(originalPath, newPath),
+			}).Error
 	})
 	if err != nil {
 		h.storage.Rename(context.Background(), newPath, originalPath) // roll back disk
@@ -391,10 +383,6 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 	// been renamed away. Invisible, unreachable, and still counting against
 	// their quota.
 	prefix := trashPrefixFor(root.ID)
-	var rows []model.File
-	h.whereDescendants(prefix).
-		Where("is_trashed = ?", true).
-		Find(&rows)
 
 	// Re-charge while the rows still carry their trash paths.
 	//
@@ -405,26 +393,28 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 	// nothing at all while the disk filled up.
 	h.releaseSubtreeUsage(prefix, +1)
 
-	// One transaction, and every row's error checked. Each of these was a
-	// separate committed write whose failure was discarded, so a failure part-way
-	// through left rows 0..k restored and rows k..N still marked trashed but
-	// pointing at a trash folder that had just been renamed away — rows the UI
-	// would still offer to restore, whose bytes were already back in the tree.
-	// Restoring one of those then renamed a folder that no longer existed.
+	// One transaction, and every row's error checked. The old per-row writes each
+	// committed on their own and their failure was discarded, so a failure
+	// part-way through left rows 0..k restored and rows k..N still marked
+	// trashed but pointing at a trash folder that had just been renamed away —
+	// rows the UI would still offer to restore, whose bytes were already back in
+	// the tree. Restoring one of those then renamed a folder that no longer
+	// existed.
 	err = h.db.Transaction(func(tx *gorm.DB) error {
-		for i := range rows {
-			restored := cleanPath(rows[i].OriginalPath)
-			if restored == "" {
-				continue
-			}
-			if e := tx.Model(&model.File{}).Where("id = ?", rows[i].ID).Updates(map[string]interface{}{
+		// The descendants come back in one UPDATE. original_path is already
+		// canonical — it was a live path when the subtree was trashed — so it
+		// needs no cleanPath on the way back; a row with no original_path stays
+		// trashed, exactly as the old loop's `continue` left it.
+		if e := tx.Model(&model.File{}).
+			Where("path LIKE ? ESCAPE '\\'", escapeLike(prefix)+"/%").
+			Where("is_trashed = ? AND original_path <> ?", true, "").
+			Updates(map[string]interface{}{
 				"is_trashed":    false,
 				"trashed_at":    nil,
 				"original_path": "",
-				"path":          restored,
+				"path":          gorm.Expr("original_path"),
 			}).Error; e != nil {
-				return e
-			}
+			return e
 		}
 		return tx.Model(&file).Updates(map[string]interface{}{
 			"is_trashed":    false,

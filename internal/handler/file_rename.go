@@ -101,24 +101,18 @@ func (h *FileHandler) RenameFile(c *gin.Context) {
 		return
 	}
 
-	// One transaction with every row checked, for the same reason as MoveFile: the
-	// rewrites were individually committed and unchecked, so a failure left the
-	// disk rolled back and the descendant rows pointing at a path that was no
-	// longer there.
-	// Read before the transaction, for the same reason as MoveFile: a read on
-	// h.db while the tx holds SQLite's write lock returns SQLITE_BUSY, Find
-	// ignores it, and the subtree's rows silently keep their old paths.
-	descendants := h.descendantsOf(file.UserID, oldPath)
-
+	// One transaction with every row checked: the rewrites used to be separate
+	// and unchecked, so a failure left the disk rolled back and the descendant
+	// rows pointing at a path that was no longer there.
+	//
+	// The descendants move with one prefix-swap UPDATE rather than a statement
+	// per row; a folder with thousands of entries opened a round-trip — and held
+	// SQLite's write lock — for every one of them. Doing it in SQL also drops
+	// the pre-read the old loop needed, since a single write cannot race the
+	// SQLITE_BUSY read that used to swallow the descendant set.
 	if err := h.db.Transaction(func(tx *gorm.DB) error {
-		// The on-disk rename covered the subtree, so descendants only need DB
-		// paths rewritten.
-		for _, d := range descendants {
-			if e := tx.Model(&model.File{}).
-				Where("id = ?", d.ID).
-				Update("path", newPath+strings.TrimPrefix(d.Path, oldPath)).Error; e != nil {
-				return e
-			}
+		if e := rewriteDescendantPaths(tx, oldPath, newPath).Error; e != nil {
+			return e
 		}
 
 		prevName, prevPath := file.Name, file.Path
@@ -214,23 +208,14 @@ func (h *FileHandler) MoveFile(c *gin.Context) {
 	// row back at oldPath, and every descendant row still pointing at
 	// newPath/… — a location that no longer existed. The whole subtree below the
 	// root vanished from every listing and could not be selected to repair.
-	// Read before the transaction. descendantsOf goes through h.db, which inside
-	// a transaction is a different pooled connection — and SQLite serialises
-	// writers, so the read returns SQLITE_BUSY, GORM swallows it, and the loop
-	// iterates over nothing. Every descendant row keeps its old path while the
-	// bytes moved, which is a subtree that cannot be listed, opened, moved or
-	// deleted because none of those can find it any more.
-	descendants := h.descendantsOf(file.UserID, oldPath)
-
+	//
+	// The descendants move with one prefix-swap UPDATE, the same helper rename
+	// uses. It also removes the pre-read the old loop needed: a single write
+	// cannot race the SQLITE_BUSY read (through a second pooled connection) that
+	// used to return an empty descendant set and leave every row behind.
 	if err := h.db.Transaction(func(tx *gorm.DB) error {
-		// A single on-disk rename relocated the whole subtree, so descendants only
-		// need their DB paths rewritten.
-		for _, d := range descendants {
-			if e := tx.Model(&model.File{}).
-				Where("id = ?", d.ID).
-				Update("path", newPath+strings.TrimPrefix(d.Path, oldPath)).Error; e != nil {
-				return e
-			}
+		if e := rewriteDescendantPaths(tx, oldPath, newPath).Error; e != nil {
+			return e
 		}
 
 		previous, parent := file.Path, file.ParentID
@@ -441,6 +426,28 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 	// the copy, so there is nothing to see fresh.
 	descendants := h.descendantsOf(file.UserID, file.Path)
 
+	// Build the clones up front. The per-row fields (the rewritten path, the
+	// charge flag) are why this is not a plain INSERT ... SELECT, and they are
+	// handed to one batched insert below instead of a statement each.
+	clones := make([]model.File, 0, len(descendants))
+	for _, d := range descendants {
+		clone := d
+		clone.ID = uuid.UUID{}
+		clone.UserID = userID // the copy belongs to whoever made it
+		// A cloned adopted row must not stay uncharged: the copy handler
+		// adds every copied byte to used_bytes, so its rows have to be
+		// releasable later.
+		clone.QuotaCharged = &charged
+		clone.Path = newPath + strings.TrimPrefix(d.Path, file.Path)
+		clone.StoragePath = clone.Path
+		clone.OriginalPath = ""
+		clone.IsTrashed = false
+		clone.TrashedAt = nil
+		// parent_id is re-derived from paths by reparentCopiedSubtree below.
+		clone.ParentID = nil
+		clones = append(clones, clone)
+	}
+
 	// One transaction, and a failure aborts it. The bytes are already on disk by
 	// this point, so a clone that failed to insert left copied files with no row:
 	// invisible in every listing, charged to nobody, and unremovable through the
@@ -449,22 +456,10 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 		if e := tx.Create(newFile).Error; e != nil {
 			return e
 		}
-		for _, d := range descendants {
-			clone := d
-			clone.ID = uuid.UUID{}
-			clone.UserID = userID // the copy belongs to whoever made it
-			// A cloned adopted row must not stay uncharged: the copy handler
-			// adds every copied byte to used_bytes, so its rows have to be
-			// releasable later.
-			clone.QuotaCharged = &charged
-			clone.Path = newPath + strings.TrimPrefix(d.Path, file.Path)
-			clone.StoragePath = clone.Path
-			clone.OriginalPath = ""
-			clone.IsTrashed = false
-			clone.TrashedAt = nil
-			// parent_id is re-derived from paths by reparentCopiedSubtree below.
-			clone.ParentID = nil
-			if e := tx.Create(&clone).Error; e != nil {
+		// Batches of 200 match the adopt path's CreateInBatches and stay well
+		// under SQLite's bound-variable ceiling for this table's width.
+		if len(clones) > 0 {
+			if e := tx.CreateInBatches(&clones, 200).Error; e != nil {
 				return e
 			}
 		}
