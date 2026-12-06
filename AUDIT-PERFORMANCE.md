@@ -30,7 +30,8 @@ Baseline yang relevan: `go 1.23`, gin + gorm (SQLite/Postgres), frontend React+V
 | P13 | `FileList` merender semua baris tanpa virtualisasi | frontend | Sedang |
 | P14 | Parsing xlsx/mammoth di main thread | frontend | Sedang |
 | P15 | `ListFiles` = listing disk + query DB + adopsi tiap buka folder | DB/IO | Rendah–Sedang |
-| P16 | `StorageStats` = 3 query agregat terpisah, dipanggil tiap selesai upload | DB | Rendah |
+| P16 | `StorageStats` = 3 query agregat terpisah (ternyata tidak lagi dipanggil dari jalur upload) | DB | Bukan masalah |
+| P17 | Pencocokan subtree/anak pakai wildcard di depan (`path LIKE 'x/%'`) → `SCAN` tanpa indeks | DB | Sedang |
 
 ### Status perbaikan
 
@@ -44,11 +45,15 @@ Putaran implementasi lanjutan sesudah audit ini mengerjakan temuan berikut (semu
 - **P11 — diperbaiki.** sha256 assembly hanya dihitung bila klien mengirim checksum (`internal/storage/local_chunked.go`).
 - **P12 — diperbaiki.** Listener `scroll`/`resize` global kini bail saat menu tak terlihat, dan nilai `ContextMenuContext` di-`useMemo` (`web/src/components/ContextMenuProvider.jsx`).
 - **P8 — diperbaiki.** Operasi subtree tidak lagi menulis satu baris per perintah: rename dan move memakai satu `UPDATE` prefix-swap (`subtreePathExpr`/`rewriteDescendantPaths`), trash dan restore menulis seluruh subtree — termasuk akarnya — dalam satu `UPDATE`, dan copy memakai `CreateInBatches` (`internal/handler/file_query.go`, `file_rename.go`, `file_trash.go`). Tes menambah kasus nama multi-byte dan subtree trash (`subtree_ops_test.go`).
+- **P13 — diperbaiki.** Baris daftar memakai `content-visibility: auto` + `contain-intrinsic-size` (`web/src/styles/main.css` `.file-row`), sehingga folder berisi ribuan berkas hanya menata dan melukis baris di sekitar viewport. Tinggi baris seragam, jadi scrollbar tetap stabil.
+- **P17 — diperbaiki.** Pencocokan subtree/anak tidak lagi memakai wildcard di depan. Semua `path LIKE 'x/%'` diganti rentang setengah-terbuka `[x+"/", x+"0")` — batas byte yang sama dengan `scope.ScopeRange` — sehingga query memakai indeks `path` alih-alih `SCAN` tabel, dan membandingkan huruf besar/kecil persis (LIKE melipat ASCII). Berlaku untuk listing folder (`file.go`), adopsi entri disk (`file_adopt.go`), browse share (`share_browse.go`), rename/move (`rewriteDescendantPaths`), trash/restore, quota, delete, dan empty-trash (`file_trash.go`, `file_quota.go`). Tes: `subtree_range_test.go`.
 
 Sengaja **belum** diubah agar tetap bedah dan aman:
 
 - **P2** — butuh decoder ber-skala (dependensi baru) atau preview turunan; didokumentasikan saja.
-- **P9, P10, P13, P14, P15, P16** — tetap sebagai rekomendasi; lihat catatan masing-masing.
+- **P9** — perbaikan sejati butuh FTS5/`trigram`. **Diverifikasi**: build SQLite bawaan proyek ini **tidak** menyertakan FTS5 (`no such module: fts5`); mengaktifkannya menuntut build tag `sqlite_fts5` di semua jalur build (Makefile, Dockerfile, CI), lalu tabel bayangan + trigger sinkron. Ditunda; lihat catatan.
+- **P14, P15** — tetap rekomendasi; lihat catatan masing-masing. (**P14** sebagian terhalang: `mammoth/mammoth.browser` memakai `DOMParser`/`document`, yang tidak tersedia di Web Worker — hanya SheetJS (`xlsx`) yang aman dipindah.)
+- **P10, P16** — ternyata **tidak terpakai** lagi oleh frontend; bukan masalah (lihat catatan).
 - **P5** — ternyata **sudah** ditangani di kode (`liftTransferDeadlines`); tidak ada perubahan (lihat di bawah).
 
 ---
@@ -175,7 +180,7 @@ pattern := "%" + escapeLike(query) + "%"
 - Fakta: `%q%` tidak bisa memakai indeks `name` (tidak ada indeks `name` pun). Dibatasi `limit` dan scope, tetapi tetap full scan dalam scope pengguna.
 - Dampak: akun dengan banyak berkas → pencarian makin lambat seiring jumlah baris.
 - Perbaikan: FTS5 (SQLite) / trigram, atau minimal dokumentasikan batas ukuran.
-- Status: **belum** — perbaikan sejati butuh FTS5/trigram yang berbeda per dialek; tetap rekomendasi, bukan perubahan kode.
+- Status: **belum**. Perbaikan sejati butuh FTS5/`trigram`, yang berbeda per dialek. **Diverifikasi pada build ini**: modul FTS5 tidak tersedia (`no such module: fts5`); mengaktifkannya menuntut build tag `sqlite_fts5` di seluruh jalur build, ditambah tabel bayangan + trigger agar tetap sinkron. Untuk dataset rumah tangga (ribuan–puluhan ribu baris) biaya `%q%` masih milidetik, sehingga kompleksitas dan risiko build itu belum sepadan. Dicatat sebagai keputusan strategis, bukan dikerjakan buta.
 
 ### P10. `FolderTree` memuat seluruh folder scope setiap picker dibuka
 - Lokasi: `internal/handler/file_listing.go:72-76`.
@@ -185,6 +190,7 @@ scoped(sc, h.db).Where("is_dir = ? AND is_trashed = ?", true, false).Order("path
 ```
 - Dampak: picker move/copy membangun pohon lengkap dari semua folder tiap kali dibuka; akun dengan ribuan folder terasa berat.
 - Perbaikan: muat per level saat node diekspansi (lazy tree).
+- Status: **bukan masalah saat ini.** `FolderTree` (`GET /api/files/folders/tree`, klien `fileApi.folderTree`) **tidak dipanggil di mana pun** di frontend — hanya terdefinisi di `web/src/utils/api.js`. Picker move/copy yang dulu memakainya sudah tidak ada; pindah folder kini lewat drag-and-drop dan Cut/Paste (`moveItems`/`pasteInto`). Endpoint tetap dipertahankan sebagai API, tetapi tidak ada beban pada jalur pengguna.
 
 ### P11. Assembly selalu menghitung sha256 walau checksum tidak diminta
 - Lokasi: `internal/storage/local_chunked.go:212-213` (dan pemakaian di `:251-256`).
@@ -230,6 +236,16 @@ import('mammoth/mammoth.browser').then((m) => m.convertToHtml({ arrayBuffer: dat
 ```
 - Dampak: pemuatan pustaka sudah on-demand (bagus), tetapi parsing berjalan sinkron di main thread; spreadsheet/dokumen besar membekukan UI.
 - Perbaikan: pindahkan parsing ke Web Worker.
+- Catatan: `mammoth/mammoth.browser` memakai `DOMParser`/`document` (tidak ada di Web Worker), jadi hanya `xlsx` yang aman dipindah apa adanya.
+
+### P17. Pencocokan subtree/anak memakai wildcard di depan → `SCAN` tanpa indeks
+- Lokasi: listing `internal/handler/file.go:168-178`; adopsi `internal/handler/file_adopt.go:47,171`; browse share `internal/handler/share_browse.go:170`; subtree `internal/handler/file_query.go` (`subtreeMatch`, `whereDescendants`, `rewriteDescendantPaths`); trash/restore `internal/handler/file_trash.go`.
+- Bukti:
+```go
+query = query.Where("path LIKE ? ESCAPE '\\'", pattern) // pattern = "dir/%"
+```
+- Fakta: `LIKE 'dir/%'` berawalan wildcard, sehingga SQLite tidak dapat memakai indeks `path` dan memakai `SCAN files`. **Diverifikasi** dengan `EXPLAIN QUERY PLAN`: `LIKE 'dir/%'` → `SCAN files`; sedangkan `path >= 'dir/' AND path < 'dir0'` → `SEARCH files USING INDEX idx_files_path_unique (path>? AND path<?)`. Dampak: setiap membuka folder (dan setiap adopsi entri disk) memindai subtree rumah — atau seluruh tabel bagi pengguna tanpa scope (admin) — bukan hanya isi folder. Karena `LIKE` juga melipat huruf besar/kecil ASCII, prefix bisa ikut mencocokkan saudara yang hanya beda kapitalisasi.
+- Perbaikan: ganti dengan rentang setengah-terbuka `[dir+"/", dir+"0")` — batas byte yang sama dengan `scope.ScopeRange` — yang memakai indeks `path` dan membandingkan case-sensitif. Status: **diperbaiki** (lihat Status perbaikan; tes `subtree_range_test.go`).
 
 ---
 
@@ -243,8 +259,9 @@ import('mammoth/mammoth.browser').then((m) => m.convertToHtml({ arrayBuffer: dat
 
 ### P16. `StorageStats` = tiga query agregat terpisah
 - Lokasi: `internal/handler/file_listing.go:231-239`.
-- Fakta: dua `COUNT(*)` + satu `SUM(size)`, dipanggil setiap selesai upload (lewat `reloadUsage`).
-- Perbaikan: gabungkan menjadi satu query agregat.
+- Fakta: dua `COUNT(*)` + satu `SUM(size)`.
+- Koreksi: premis "dipanggil setiap selesai upload (lewat `reloadUsage`)" **sudah tidak berlaku**. Komentar di `web/src/context/FileContext.jsx:277-284` mencatat bahwa `/files/stats` justru **dihapus** dari jalur upload; `reloadUsage` kini memanggil listing + `refreshUser`, bukan StorageStats. Saya verifikasi: `fileApi.stats()` → `/files/stats` **tidak dipanggil di mana pun** (yang dipakai dashboard admin adalah `/admin/stats`, `GetStats`/`GetStorageStats`).
+- Status: **bukan masalah.** Endpoint praktis tak terpakai di jalur pengguna; tidak perlu dioptimasi. Kalau kelak dipakai lagi, gabungkan menjadi satu query agregat bersyarat.
 
 ---
 
@@ -267,7 +284,9 @@ import('mammoth/mammoth.browser').then((m) => m.convertToHtml({ arrayBuffer: dat
 2. **Kompresi respons (P3)** — ✅ middleware gzip, rute transfer di-skip.
 3. **Re-render frontend (P6, P12)** — ✅ P6 (pisah context) + P12 (guard scroll listener + memoize value).
 4. **Timeout transfer (P5)** — ✅ ternyata sudah tertangani (`liftTransferDeadlines`); audit awal keliru menandainya.
-5. **DB (P4, P8, P9, P11)** — ✅ P4 + P8 + P11. ⏳ P9 (butuh FTS5/trigram lintas-dialek).
+5. **DB (P4, P8, P9, P11, P17)** — ✅ P4 + P8 + P11 + P17. ⏳ P9 (butuh FTS5/trigram; **diverifikasi** build ini tidak menyertakan FTS5, jadi menuntut build tag `sqlite_fts5`).
+6. **Render daftar (P13)** — ✅ `content-visibility` pada baris daftar. ⏳ P14 (parsing di Web Worker) & P15 (listing disk + adopsi) tetap rekomendasi.
+7. **Bukan masalah lagi** — P5 (sudah tertangani di kode), P10 & P16 (endpoint tidak dipakai frontend lagi).
 
 ---
 
