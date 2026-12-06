@@ -23,37 +23,49 @@ func escapeLike(s string) string {
 	return strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(s)
 }
 
+// subtreeBounds returns the half-open, case-sensitive bounds of everything
+// strictly *below* root.
+//
+// The upper bound is root + "0" rather than root + "\xff": '/' (0x2F) is the
+// byte immediately before '0' (0x30), so every path with the prefix root+"/"
+// sorts into [root+"/", root+"0") and nothing else does. It is the same bound
+// the scope package uses to confine a user to a home.
+//
+// This replaces the leading-wildcard LIKE the subtree queries used to carry.
+// `path LIKE 'root/%'` cannot be served from the path index — SQLite falls back
+// to scanning the whole table — and it folds ASCII case, so it can also match a
+// sibling whose name differs only by case. A range comparison uses the index and
+// compares bytes exactly, which is the case-sensitivity the rest of the app
+// already assumes (see scope.ScopeRange).
+func subtreeBounds(root string) (string, string) {
+	return root + "/", root + "0"
+}
+
 // subtreeMatch builds the WHERE fragment and arguments matching `root` itself
 // plus everything below it, in one call.
 //
-// The ESCAPE clause is not decoration. escapeLike inserts backslashes precisely
-// so a name containing `_`, `%` or `\` is compared literally, and SQLite's LIKE
-// has *no default escape character* — without the clause the backslash is
-// matched literally as well and the pattern matches nothing at all. Seven call
-// sites had that omission, and the effect was invisible: a folder called
-// `my_files` returned zero descendants from every move, rename and delete, so
-// its files kept paths that no longer existed and vanished from listings while
-// still occupying quota. Postgres happens to default LIKE's escape to
-// backslash, which is why this only ever bit on the shipped database.
+// Both arms are required. `path = ?` catches the folder row itself; the range
+// catches its contents. Either alone is a different bug: the equality without
+// the range leaves descendants behind, and the range without the equality drops
+// the folder out of its own subtree operations.
 //
-// Both arms are required. `path = ?` catches the folder row itself; the LIKE
-// catches the contents. Either alone is a different bug.
-// subtreeMatch matches a row and everything nested below it.
+// It is a byte range and not the `column = ? OR column LIKE ?` it used to be,
+// because that LIKE could not use the path index and folded ASCII case. The root
+// itself is still included: right for "delete this subtree" and "relabel this
+// subtree", wrong for "what is inside this" — so descendantsOf excludes it
+// rather than inheriting the choice from here.
 //
-// The root itself is included. That is right for "delete this subtree" and
-// "relabel this subtree", and wrong for "what is inside this" — so descendantsOf
-// excludes it explicitly rather than inheriting the choice from here. It used to
-// get that exclusion for free from a user_id filter: the root is owned by
-// whoever created it, and the filter happened to drop it along with any
-// descendant belonging to someone else. Dropping the filter to make shared
-// folders work exposed the assumption underneath, and a copy of a folder then
-// tried to clone the folder onto itself.
+// It is written this way rather than letting callers write the fragment inline
+// because `q.Where(subtreeMatch(...))` expands a two-value call into the
+// variadic args as a single slice, binding it to the first placeholder and
+// leaving the rest unbound — a query that still compiles and matches nothing.
 func subtreeMatch(column, root string) (string, []interface{}) {
-	return fmt.Sprintf("(%s = ? OR %s LIKE ? ESCAPE '\\')", column, column),
-		[]interface{}{root, escapeLike(root) + "/%"}
+	lower, upper := subtreeBounds(root)
+	return fmt.Sprintf("(%s = ? OR (%s >= ? AND %s < ?))", column, column, column),
+		[]interface{}{root, lower, upper}
 }
 
-// whereDescendants applies the same match as whereSubtree without the root row.
+// whereDescendants applies the same bounds as whereSubtree without the root row.
 //
 // Order is deepest-first, so a caller rewriting paths can process a child before
 // its parent without either order mattering for correctness.
@@ -61,7 +73,8 @@ func (h *FileHandler) whereDescendants(root string) *gorm.DB {
 	if root == "" {
 		return h.db
 	}
-	return h.db.Where("path LIKE ? ESCAPE '\\'", escapeLike(root)+"/%").
+	lower, upper := subtreeBounds(root)
+	return h.db.Where("path >= ? AND path < ?", lower, upper).
 		Order("LENGTH(path) DESC")
 }
 
@@ -106,11 +119,12 @@ func subtreePathExpr(root, newRoot string) clause.Expr {
 // newRoot in one UPDATE. Strictly below: the root row is the caller's to update
 // (its name as well as its path), so this must not touch it.
 //
-// The LIKE carries the ESCAPE clause for the same reason subtreeMatch does — a
-// root containing `_`, `%` or `\` is otherwise matched as a pattern and the
-// subtree is silently missed.
+// The bounds are a byte range, not `path LIKE 'root/%'`, so the UPDATE walks the
+// path index instead of scanning the table. A root containing `_`, `%` or `\` is
+// compared literally with no ESCAPE clause to get wrong.
 func rewriteDescendantPaths(q *gorm.DB, root, newRoot string) *gorm.DB {
+	lower, upper := subtreeBounds(root)
 	return q.Model(&model.File{}).
-		Where("path LIKE ? ESCAPE '\\'", escapeLike(root)+"/%").
+		Where("path >= ? AND path < ?", lower, upper).
 		Update("path", subtreePathExpr(root, newRoot))
 }

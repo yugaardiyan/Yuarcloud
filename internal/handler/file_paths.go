@@ -170,21 +170,23 @@ func cleanPath(raw string) string {
 	return strings.Join(cleaned, "/")
 }
 
-// childPathPatterns returns two SQL LIKE patterns (ESCAPE '\') for dir:
-//   - match: every path that is a direct child of dir
-//   - nested: every path that sits *below* a direct child (used with NOT LIKE)
+// childPathRange returns the SQL fragments that restrict a query to the direct
+// children of dir:
 //
-// Together they restrict a query to a single directory level, which a plain
-// "LIKE prefix%" cannot do on its own.
-func childPathPatterns(dir string) (match string, nested string) {
-	prefix := ""
-	if dir != "" {
-		prefix = dir + "/"
+//   - lower/upper: half-open bounds covering dir's whole subtree, served from
+//     the path index. Empty for the storage root, which has no anchoring prefix.
+//   - nested: a LIKE pattern (ESCAPE '\') matching everything at least one level
+//     below a direct child, applied with NOT LIKE to drop the deeper levels.
+//
+// The subtree used to be selected with `path LIKE 'dir/%'`. A leading wildcard
+// cannot use the path index — SQLite scans the whole table — so the range is
+// what lets a listing walk the index instead. It also compares case-sensitively,
+// which the LIKE could not. Callers with empty bounds fall back to
+// `path NOT LIKE '%/%'`, which is the root's direct-child test.
+func childPathRange(dir string) (lower, upper, nested string) {
+	if dir == "" {
+		return "", "", ""
 	}
-	// Escape LIKE metacharacters that may appear in a user-supplied dir name.
-	esc := func(s string) string {
-		return strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(s)
-	}
-
-	return esc(prefix) + "%", esc(prefix) + "%/%"
+	lower, upper = subtreeBounds(dir)
+	return lower, upper, escapeLike(dir+"/") + "%/%"
 }

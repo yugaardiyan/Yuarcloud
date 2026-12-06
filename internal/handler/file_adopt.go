@@ -44,17 +44,14 @@ func adoptDirectoryEntries(db *gorm.DB, userID uuid.UUID, dir string, parent *mo
 	}
 
 	dir = cleanPath(dir)
-	pattern, nested := childPathPatterns(dir)
 
 	var existing []model.File
 	query := db.Model(&model.File{}).Where("is_trashed = ?", false)
-	if pattern != "" {
-		query = query.Where("path LIKE ? ESCAPE '\\'", pattern)
-		if nested != "" {
-			query = query.Where("path NOT LIKE ? ESCAPE '\\'", nested)
-		}
+	if lower, upper, nested := childPathRange(dir); lower != "" {
+		query = query.Where("path >= ? AND path < ?", lower, upper).
+			Where("path NOT LIKE ? ESCAPE '\\'", nested)
 	} else {
-		// The storage root has no prefix to anchor a LIKE. Without this the
+		// The storage root has no prefix to anchor a range. Without this the
 		// check loads the whole files table just to find its top-level rows.
 		query = query.Where("path NOT LIKE ?", "%/%")
 	}
@@ -168,14 +165,11 @@ func adoptTree(ctx context.Context, db *gorm.DB, store storage.StorageBackend, u
 		return err
 	}
 
-	pattern, nested := childPathPatterns(root)
 	var dirs []model.File
 	query := db.Where("is_dir = ? AND is_trashed = ?", true, false)
-	if pattern != "" {
-		query = query.Where("path LIKE ? ESCAPE '\\'", pattern)
-		if nested != "" {
-			query = query.Where("path NOT LIKE ? ESCAPE '\\'", nested)
-		}
+	if lower, upper, nested := childPathRange(root); lower != "" {
+		query = query.Where("path >= ? AND path < ?", lower, upper).
+			Where("path NOT LIKE ? ESCAPE '\\'", nested)
 	} else {
 		query = query.Where("path NOT LIKE ?", "%/%")
 	}

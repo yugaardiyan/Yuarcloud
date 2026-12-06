@@ -167,12 +167,14 @@ func (h *ShareHandler) ListSharedFolder(c *gin.Context) {
 		}
 	}
 
-	pattern, nested := childPathPatterns(folder.Path)
 	var children []model.File
 	query := h.db.WithContext(ctx).
-		Where("user_id = ? AND is_trashed = ? AND path LIKE ? ESCAPE '\\'", folder.UserID, false, pattern)
-	if nested != "" {
-		query = query.Where("path NOT LIKE ? ESCAPE '\\'", nested)
+		Where("user_id = ? AND is_trashed = ?", folder.UserID, false)
+	if lower, upper, nested := childPathRange(folder.Path); lower != "" {
+		query = query.Where("path >= ? AND path < ?", lower, upper).
+			Where("path NOT LIKE ? ESCAPE '\\'", nested)
+	} else {
+		query = query.Where("path NOT LIKE ?", "%/%")
 	}
 	if err := query.Order("is_dir DESC, name ASC").Find(&children).Error; err != nil {
 		c.Error(err) //nolint:errcheck
@@ -180,11 +182,11 @@ func (h *ShareHandler) ListSharedFolder(c *gin.Context) {
 		return
 	}
 
-	// LIKE folds ASCII case, so the prefix above can also match a sibling folder
-	// whose name differs only by case (`Docs/` vs `docs/`). The SQL narrows the
-	// scan; this exact, case-sensitive check is what makes the listing contain
-	// the shared folder's own children and nothing else. The nested LIKE has the
-	// same hazard for subfolders, so the direct-child test doubles as the fix.
+	// Belt and braces: keep only the folder's own direct children. The SQL range
+	// already matches the prefix case-sensitively, but this exact, in-process
+	// test costs nothing and guarantees the listing can never contain a
+	// case-variant sibling (`Docs/` vs `docs/`) or a deeper path, whatever the
+	// query hands back.
 	prefix := ""
 	if folder.Path != "" {
 		prefix = folder.Path + "/"

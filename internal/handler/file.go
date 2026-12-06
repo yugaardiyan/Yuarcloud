@@ -161,15 +161,14 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 
 	// Load the DB rows for the direct children of `path` inside the caller's
 	// home. Scoping by path prefix (not parent_id) keeps the home listing
-	// working, where parent_id is NULL. The NOT LIKE excludes deeper nesting so
-	// only immediate children come back.
+	// working, where parent_id is NULL. The subtree is selected with a byte
+	// range (served from the path index) and the NOT LIKE drops deeper nesting
+	// so only immediate children come back.
 	var candidates []model.File
 	query := scoped(sc, h.db)
-	if pattern, nested := childPathPatterns(path); pattern != "" {
-		query = query.Where("path LIKE ? ESCAPE '\\'", pattern)
-		if nested != "" {
-			query = query.Where("path NOT LIKE ? ESCAPE '\\'", nested)
-		}
+	if lower, upper, nested := childPathRange(path); lower != "" {
+		query = query.Where("path >= ? AND path < ?", lower, upper).
+			Where("path NOT LIKE ? ESCAPE '\\'", nested)
 	} else {
 		// Root listing: only paths without a slash are direct children. The
 		// old unfiltered query loaded every live row in the database just to

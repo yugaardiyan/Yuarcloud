@@ -141,8 +141,7 @@ func (h *FileHandler) trashRootOf(userID uuid.UUID, file *model.File) model.File
 	// trashed file report itself as its own root, and restoring "that" renamed
 	// the file's own trash folder instead of the folder containing it.
 	_ = userID
-	h.db.Where("is_trashed = ?", true).
-		Where("path LIKE ? ESCAPE '\\'", escapeLike(trashPrefixFor(file.ID))+"%").
+	whereSubtree(h.db.Where("is_trashed = ?", true), "path", trashPrefixFor(file.ID)).
 		Find(&candidates)
 
 	for i := range candidates {
@@ -288,8 +287,7 @@ func (h *FileHandler) MoveToTrashRecord(c *gin.Context, userID uuid.UUID, file *
 		// same statement: SQL evaluates every right-hand side against the old
 		// row, so the trashed path and the path it came from are captured
 		// together.
-		return tx.Model(&model.File{}).
-			Where("path = ? OR path LIKE ? ESCAPE '\\'", originalPath, escapeLike(originalPath)+"/%").
+		return whereSubtree(tx.Model(&model.File{}), "path", originalPath).
 			Updates(map[string]interface{}{
 				"is_trashed":    true,
 				"trashed_at":    now,
@@ -405,8 +403,9 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 		// canonical — it was a live path when the subtree was trashed — so it
 		// needs no cleanPath on the way back; a row with no original_path stays
 		// trashed, exactly as the old loop's `continue` left it.
+		lower, upper := subtreeBounds(prefix)
 		if e := tx.Model(&model.File{}).
-			Where("path LIKE ? ESCAPE '\\'", escapeLike(prefix)+"/%").
+			Where("path >= ? AND path < ?", lower, upper).
 			Where("is_trashed = ? AND original_path <> ?", true, "").
 			Updates(map[string]interface{}{
 				"is_trashed":    false,
