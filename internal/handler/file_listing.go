@@ -6,9 +6,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/yuarcloud/yuarcloud/internal/database"
 	"github.com/yuarcloud/yuarcloud/internal/middleware"
 	"github.com/yuarcloud/yuarcloud/internal/model"
 )
@@ -38,8 +40,16 @@ func (h *FileHandler) Search(c *gin.Context) {
 
 	var files []model.File
 	sc := reqScope(c)
-	if err := scoped(sc, h.db).
-		Where("is_trashed = ? AND name LIKE ? ESCAPE '\\'", false, pattern).
+	q := scoped(sc, h.db).Where("is_trashed = ?", false)
+	// The trigram index is keyed on the three-character runs a LIKE pattern is
+	// guaranteed to contain. Below three characters there is nothing for it to
+	// narrow on, so LIKE is used directly: same result, one less hop.
+	if h.searchIndex && utf8.RuneCountInString(query) >= 3 {
+		q = q.Where("rowid IN (?)", database.SearchSubquery(h.db, pattern))
+	} else {
+		q = q.Where("name LIKE ? ESCAPE '\\'", pattern)
+	}
+	if err := q.
 		Order("is_dir DESC, name ASC").
 		Limit(limit).
 		Find(&files).Error; err != nil {

@@ -81,6 +81,13 @@ func Init(cfg *config.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("auto migrate: %w", err)
 	}
 
+	// Full-text search over file names. Best effort: a build without the
+	// sqlite_fts5 tag leaves the index off and search uses LIKE. Only SQLite has
+	// FTS5; SetupSearchIndex no-ops on any other dialect.
+	if !SetupSearchIndex(db) && cfg.Database.Type != "postgres" {
+		log.Printf("Note: full-text search unavailable; file search uses LIKE (build with -tags sqlite_fts5 for the index)")
+	}
+
 	// Configure connection pool
 	sqlDB, err := db.DB()
 	if err != nil {

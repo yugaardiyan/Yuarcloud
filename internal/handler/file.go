@@ -32,6 +32,10 @@ type FileHandler struct {
 	// every preview streams the original, which is how the tests run unless
 	// they opt in.
 	thumbs *ThumbService
+	// searchIndex is true when the database carries the FTS5 trigram index over
+	// files.name (see database.SetupSearchIndex). Read once at construction; when
+	// false, search stays on the LIKE fallback.
+	searchIndex bool
 }
 
 func NewFileHandler(db *gorm.DB, storage storage.StorageBackend, authService *auth.AuthService) *FileHandler {
@@ -48,6 +52,13 @@ func NewFileHandler(db *gorm.DB, storage storage.StorageBackend, authService *au
 // simply off.
 func (h *FileHandler) SetThumbService(thumbs *ThumbService) {
 	h.thumbs = thumbs
+}
+
+// SetSearchIndex records whether the database has the FTS5 trigram search
+// index. A setter, like SetThumbService, so every existing NewFileHandler
+// caller keeps working with search on the LIKE fallback.
+func (h *FileHandler) SetSearchIndex(enabled bool) {
+	h.searchIndex = enabled
 }
 
 // The ceilings are read from storage on every check rather than copied into the

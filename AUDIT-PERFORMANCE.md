@@ -47,11 +47,11 @@ Putaran implementasi lanjutan sesudah audit ini mengerjakan temuan berikut (semu
 - **P8 — diperbaiki.** Operasi subtree tidak lagi menulis satu baris per perintah: rename dan move memakai satu `UPDATE` prefix-swap (`subtreePathExpr`/`rewriteDescendantPaths`), trash dan restore menulis seluruh subtree — termasuk akarnya — dalam satu `UPDATE`, dan copy memakai `CreateInBatches` (`internal/handler/file_query.go`, `file_rename.go`, `file_trash.go`). Tes menambah kasus nama multi-byte dan subtree trash (`subtree_ops_test.go`).
 - **P13 — diperbaiki.** Baris daftar memakai `content-visibility: auto` + `contain-intrinsic-size` (`web/src/styles/main.css` `.file-row`), sehingga folder berisi ribuan berkas hanya menata dan melukis baris di sekitar viewport. Tinggi baris seragam, jadi scrollbar tetap stabil.
 - **P17 — diperbaiki.** Pencocokan subtree/anak tidak lagi memakai wildcard di depan. Semua `path LIKE 'x/%'` diganti rentang setengah-terbuka `[x+"/", x+"0")` — batas byte yang sama dengan `scope.ScopeRange` — sehingga query memakai indeks `path` alih-alih `SCAN` tabel, dan membandingkan huruf besar/kecil persis (LIKE melipat ASCII). Berlaku untuk listing folder (`file.go`), adopsi entri disk (`file_adopt.go`), browse share (`share_browse.go`), rename/move (`rewriteDescendantPaths`), trash/restore, quota, delete, dan empty-trash (`file_trash.go`, `file_quota.go`). Tes: `subtree_range_test.go`.
+- **P9 — diperbaiki.** Pencarian substring tidak lagi memindai tabel. Indeks FTS5 tokenizer `trigram` (`internal/database/search_index.go`: tabel external-content `files_search` + tiga trigger sinkron) menjawab `name LIKE '%q%'` dari indeks; kueri < 3 karakter jatuh ke LIKE. Backfill sekali lewat marker; hanya SQLite (Postgres tetap LIKE). Build kini memakai tag `sqlite_fts5` (`Makefile`, `Dockerfile`); tanpa tag, indeks dilepas dan pencarian memakai LIKE dengan aman. Tes: `search_index_test.go`, `search_fts_test.go`.
 
 Sengaja **belum** diubah agar tetap bedah dan aman:
 
 - **P2** — butuh decoder ber-skala (dependensi baru) atau preview turunan; didokumentasikan saja.
-- **P9** — perbaikan sejati butuh FTS5/`trigram`. **Diverifikasi**: build SQLite bawaan proyek ini **tidak** menyertakan FTS5 (`no such module: fts5`); mengaktifkannya menuntut build tag `sqlite_fts5` di semua jalur build (Makefile, Dockerfile, CI), lalu tabel bayangan + trigger sinkron. Ditunda; lihat catatan.
 - **P14, P15** — tetap rekomendasi; lihat catatan masing-masing. (**P14** sebagian terhalang: `mammoth/mammoth.browser` memakai `DOMParser`/`document`, yang tidak tersedia di Web Worker — hanya SheetJS (`xlsx`) yang aman dipindah.)
 - **P10, P16** — ternyata **tidak terpakai** lagi oleh frontend; bukan masalah (lihat catatan).
 - **P5** — ternyata **sudah** ditangani di kode (`liftTransferDeadlines`); tidak ada perubahan (lihat di bawah).
@@ -171,16 +171,18 @@ for _, d := range descendants {                                  // copy
 - Status: **diperbaiki** untuk rename, move, copy, trash, dan restore. Rename/move/trash/restore memakai satu `UPDATE` prefix-swap yang menghitung offset dalam *rune* (bukan byte) supaya nama multi-byte tidak terbelah — penting karena `substr` di SQLite maupun Postgres menghitung karakter; copy memakai `CreateInBatches`. `DeletePermanently`/`EmptyTrash` sudah batch sejak awal. Lihat **Status perbaikan**.
 
 ### P9. Pencarian memakai wildcard di depan
-- Lokasi: `internal/handler/file_listing.go:37-44`.
-- Bukti:
+- Lokasi: `internal/handler/file_listing.go` (`Search`), `internal/database/search_index.go` (baru).
+- Bukti (sebelum):
 ```go
 pattern := "%" + escapeLike(query) + "%"
 ... Where("is_trashed = ? AND name LIKE ? ESCAPE '\\'", false, pattern).Limit(limit)
 ```
-- Fakta: `%q%` tidak bisa memakai indeks `name` (tidak ada indeks `name` pun). Dibatasi `limit` dan scope, tetapi tetap full scan dalam scope pengguna.
+- Fakta: `%q%` tidak bisa memakai indeks B-tree (tidak ada indeks `name` pun). Dibatasi `limit` dan scope, tetapi tetap full scan dalam scope pengguna.
 - Dampak: akun dengan banyak berkas → pencarian makin lambat seiring jumlah baris.
-- Perbaikan: FTS5 (SQLite) / trigram, atau minimal dokumentasikan batas ukuran.
-- Status: **belum**. Perbaikan sejati butuh FTS5/`trigram`, yang berbeda per dialek. **Diverifikasi pada build ini**: modul FTS5 tidak tersedia (`no such module: fts5`); mengaktifkannya menuntut build tag `sqlite_fts5` di seluruh jalur build, ditambah tabel bayangan + trigger agar tetap sinkron. Untuk dataset rumah tangga (ribuan–puluhan ribu baris) biaya `%q%` masih milidetik, sehingga kompleksitas dan risiko build itu belum sepadan. Dicatat sebagai keputusan strategis, bukan dikerjakan buta.
+- Perbaikan: **FTS5 tokenizer `trigram`.** `internal/database/search_index.go` membuat tabel *external-content* `files_search USING fts5(name, content='files', content_rowid='rowid', tokenize='trigram')` plus tiga trigger (`_ai`/`_ad`/`_au AFTER UPDATE OF name`) yang menjaga indeks tetap sinkron di setiap jalur tulis — create, copy, rename, adopt — tanpa pemanggil perlu tahu indeks itu ada. `Search` menjadi `rowid IN (SELECT rowid FROM files_search WHERE name LIKE ? ESCAPE '\')`, yang **memakai** indeks (diverifikasi dengan `EXPLAIN QUERY PLAN`: `SCAN files_search VIRTUAL TABLE INDEX 0:L0`, bukan `SCAN files`). Untuk kueri < 3 karakter trigram tak punya apa pun untuk dipersempit, jadi LIKE langsung yang dipakai (hasil sama).
+- Semantik dijaga persis sama dengan LIKE: case-fold ASCII, **tanpa** pelipatan diakritik (`cafe` ≠ `café`) — diuji di `internal/database/search_index_test.go`. Backfill baris lama sekali saja lewat marker `migration.fts_trigram.v1` (`INSERT INTO files_search(files_search) VALUES('rebuild')`).
+- Build: FTS5 tidak ada di build bawaan mattn/go-sqlite3; tag **`sqlite_fts5`** kini dipakai di `Makefile` dan `Dockerfile`. Binary tanpa tag tetap jalan — indeks dilepas, trigger dibuang (agar insert tak gagal), dan `Search` jatuh ke LIKE; `SetupSearchIndex` mengembalikan `false` dan handler memilih jalur fallback. Postgres tetap LIKE.
+- Status: **diperbaiki.** Tes: `internal/database/search_index_test.go`, `internal/handler/search_fts_test.go` (dengan `-tags sqlite_fts5`; tanpa tag tes di-skip otomatis).
 
 ### P10. `FolderTree` memuat seluruh folder scope setiap picker dibuka
 - Lokasi: `internal/handler/file_listing.go:72-76`.
@@ -284,7 +286,7 @@ query = query.Where("path LIKE ? ESCAPE '\\'", pattern) // pattern = "dir/%"
 2. **Kompresi respons (P3)** — ✅ middleware gzip, rute transfer di-skip.
 3. **Re-render frontend (P6, P12)** — ✅ P6 (pisah context) + P12 (guard scroll listener + memoize value).
 4. **Timeout transfer (P5)** — ✅ ternyata sudah tertangani (`liftTransferDeadlines`); audit awal keliru menandainya.
-5. **DB (P4, P8, P9, P11, P17)** — ✅ P4 + P8 + P11 + P17. ⏳ P9 (butuh FTS5/trigram; **diverifikasi** build ini tidak menyertakan FTS5, jadi menuntut build tag `sqlite_fts5`).
+5. **DB (P4, P8, P9, P11, P17)** — ✅ P4 + P8 + P9 + P11 + P17. P9 memakai indeks FTS5 trigram (tag `sqlite_fts5` di Makefile/Dockerfile) dengan fallback LIKE.
 6. **Render daftar (P13)** — ✅ `content-visibility` pada baris daftar. ⏳ P14 (parsing di Web Worker) & P15 (listing disk + adopsi) tetap rekomendasi.
 7. **Bukan masalah lagi** — P5 (sudah tertangani di kode), P10 & P16 (endpoint tidak dipakai frontend lagi).
 

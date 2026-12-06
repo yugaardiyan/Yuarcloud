@@ -32,7 +32,11 @@ COPY --from=frontend-builder /app/web/dist ./web/dist
 # "Binary was compiled with 'CGO_ENABLED=0'" — so the image started, failed
 # to open the default database, and exited. The runtime is alpine, so the
 # dynamic musl link the builder produces resolves there.
-RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" -o /app/yuarcloud ./cmd/server
+#
+# sqlite_fts5 pulls in SQLite's FTS5 module, which the trigram search index is
+# built on. mattn/go-sqlite3 leaves it out of the default build, so without the
+# tag the image would ship with file search degraded to a full scan.
+RUN CGO_ENABLED=1 GOOS=linux go build -tags sqlite_fts5 -ldflags="-s -w" -o /app/yuarcloud ./cmd/server
 
 # Stage 3: Runtime
 FROM alpine:3.19

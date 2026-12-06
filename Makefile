@@ -24,7 +24,10 @@ build: build-backend build-frontend ## Build backend and frontend
 
 build-backend: ## Build Go binary
 	@mkdir -p bin
-	go build -ldflags="-s -w" -o $(BINARY) ./cmd/server
+	# sqlite_fts5 turns on SQLite's FTS5 module, which the trigram search index
+	# needs. Without it the server still runs and search falls back to LIKE; the
+	# shipped image always passes it.
+	go build -tags sqlite_fts5 -ldflags="-s -w" -o $(BINARY) ./cmd/server
 	@echo "Built $(BINARY)"
 
 build-frontend: ## Build React frontend
@@ -48,7 +51,7 @@ dev-frontend: ## Run frontend dev server
 # --- Quality ---
 
 test: ## Run Go tests
-	go test ./... -v
+	go test -tags sqlite_fts5 ./... -v
 
 lint: ## Lint Go code
 	go vet ./...

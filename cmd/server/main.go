@@ -127,6 +127,9 @@ func main() {
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService, db)
 	fileHandler := handler.NewFileHandler(db, store, authService)
+	// Search uses the FTS5 trigram index when the database has one; otherwise it
+	// falls back to LIKE. See database.SetupSearchIndex.
+	fileHandler.SetSearchIndex(database.SearchIndexEnabled(db))
 	shareHandler := handler.NewShareHandler(db, shareService, store)
 	// The public chunked upload runs through the same engine as the signed-in
 	// one; see share_upload_chunked.go.
