@@ -2024,6 +2024,15 @@ input.input[type='number'] {
      row turned the list into a stack of boxes instead of one surface. The row
      hover and selected fills carry the boundaries now. */
   border-bottom: none;
+  /* A folder with thousands of entries should scroll and first-paint like a
+     short one: only the rows near the viewport are laid out and painted, and
+     the rest reuse the placeholder size. The rows are a uniform height, so the
+     placeholder keeps the scrollbar steady; `auto` lets the browser remember
+     the height it actually measured, and the plain value before it covers
+     browsers that support the property but not the `auto` keyword. */
+  content-visibility: auto;
+  contain-intrinsic-size: 48px;
+  contain-intrinsic-size: auto 48px;
 }
 
 .file-row .file-name {
