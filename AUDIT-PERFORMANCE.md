@@ -48,10 +48,11 @@ Putaran implementasi lanjutan sesudah audit ini mengerjakan temuan berikut (semu
 - **P13 — diperbaiki.** Baris daftar memakai `content-visibility: auto` + `contain-intrinsic-size` (`web/src/styles/main.css` `.file-row`), sehingga folder berisi ribuan berkas hanya menata dan melukis baris di sekitar viewport. Tinggi baris seragam, jadi scrollbar tetap stabil.
 - **P17 — diperbaiki.** Pencocokan subtree/anak tidak lagi memakai wildcard di depan. Semua `path LIKE 'x/%'` diganti rentang setengah-terbuka `[x+"/", x+"0")` — batas byte yang sama dengan `scope.ScopeRange` — sehingga query memakai indeks `path` alih-alih `SCAN` tabel, dan membandingkan huruf besar/kecil persis (LIKE melipat ASCII). Berlaku untuk listing folder (`file.go`), adopsi entri disk (`file_adopt.go`), browse share (`share_browse.go`), rename/move (`rewriteDescendantPaths`), trash/restore, quota, delete, dan empty-trash (`file_trash.go`, `file_quota.go`). Tes: `subtree_range_test.go`.
 - **P9 — diperbaiki.** Pencarian substring tidak lagi memindai tabel. Indeks FTS5 tokenizer `trigram` (`internal/database/search_index.go`: tabel external-content `files_search` + tiga trigger sinkron) menjawab `name LIKE '%q%'` dari indeks; kueri < 3 karakter jatuh ke LIKE. Backfill sekali lewat marker; hanya SQLite (Postgres tetap LIKE). Build kini memakai tag `sqlite_fts5` (`Makefile`, `Dockerfile`); tanpa tag, indeks dilepas dan pencarian memakai LIKE dengan aman. Tes: `search_index_test.go`, `search_fts_test.go`.
+- **P2 — dimitigasi.** Decode tetap resolusi penuh, tetapi dibatasi keras: `MaxSourcePixels` (64 MP) di samping `MaxSourceDimension` (12000 px), dan `maxConcurrentRenders` 4→2. Puncak decode ≈ 512 MB; frame 108 MP ditolak sebelum bitmap dialokasikan. Decoder ber-skala (libvips) tetap tidak dipakai. Tes: `TestTooLarge`, `TestRenderRejectsTooManyPixels`.
 
 Sengaja **belum** diubah agar tetap bedah dan aman:
 
-- **P2** — butuh decoder ber-skala (dependensi baru) atau preview turunan; didokumentasikan saja.
+- **P2** — decoder ber-skala (dependensi baru) tetap tidak dipakai; risiko OOM dibatasi lewat batas piksel + concurrency (lihat catatan).
 - **P14, P15** — tetap rekomendasi; lihat catatan masing-masing. (**P14** sebagian terhalang: `mammoth/mammoth.browser` memakai `DOMParser`/`document`, yang tidak tersedia di Web Worker — hanya SheetJS (`xlsx`) yang aman dipindah.)
 - **P10, P16** — ternyata **tidak terpakai** lagi oleh frontend; bukan masalah (lihat catatan).
 - **P5** — ternyata **sudah** ditangani di kode (`liftTransferDeadlines`); tidak ada perubahan (lihat di bawah).
@@ -82,9 +83,10 @@ img, err := imaging.Decode(bytes.NewReader(raw), imaging.AutoOrientation(true)) 
 ...
 img = imaging.Fit(img, maxDim, maxDim, imaging.CatmullRom)                      // :169 baru dikecilkan
 ```
-- Fakta: `?w=64` tetap mendekode seluruh resolusi lebih dulu, lalu mengecilkan.
-- Dampak: CPU dan memori sebanding ukuran asli untuk output 64px. Foto ponsel 8000px membakar waktu/memori penuh demi thumbnail mini; latensi pertama kali tinggi dan memperbesar risiko P1.
-- Perbaikan: pakai decoder dengan downsampling (mis. libvips / scaled decode), atau buat satu preview ukuran maksimum sekali saat upload lalu turunkan semua ukuran kecil darinya.
+- Fakta: `?w=64` tetap mendekode seluruh resolusi lebih dulu, lalu mengecilkan. Ini tidak diubah — downsampling saat decode butuh dependensi native (libvips) yang tidak sepadan untuk image multi-arch.
+- Dampak: CPU dan memori sebanding ukuran asli untuk output 64px; latensi pertama kali tinggi dan memperbesar risiko OOM.
+- Perbaikan: **dibatasi keras (mitigasi).** `internal/imageproc/imageproc.go` kini memeriksa dua batas sebelum bitmap dialokasikan: `MaxSourceDimension` (12000 px per sisi) dan `MaxSourcePixels` (64 MP). Frame 12000×9000 (108 MP) yang lolos batas sisi kini ditolak. `maxConcurrentRenders` diturunkan 4→2, sehingga puncak memori decode dibatasi ≈ 2 × 64 MP × 4 B ≈ 512 MB, ditambah buffer sumber ≤ 80 MiB per render. Foto 50 MP (8192×6144) tetap dapat thumbnail; 108 MP tidak (jatuh ke original/ikon). Tes: `TestTooLarge`, `TestRenderRejectsTooManyPixels`.
+- Status: **mitigasi selesai.** Decode resolusi penuh untuk gambar ≤ 64 MP masih ada; perbaikan sejati (decoder ber-skala / preview turunan) tetap butuh dependensi dan dicatat sebagai batas, bukan dikerjakan.
 
 ### P3. Tidak ada kompresi respons
 - Lokasi: `cmd/server/main.go:187-189` (dan tidak ada middleware gzip di `go.mod`).
@@ -282,7 +284,7 @@ query = query.Where("path LIKE ? ESCAPE '\\'", pattern) // pattern = "dir/%"
 
 ## Rencana prioritas (rasio dampak/biaya tertinggi dahulu)
 
-1. **Pipeline thumbnail (P1, P2, P7)** — ✅ P1 + P7. ⏳ P2 masih perlu decoder ber-skala (dependensi).
+1. **Pipeline thumbnail (P1, P2, P7)** — ✅ P1 + P7. P2 dimitigasi: batas piksel 64 MP + concurrency 2 (decoder ber-skala tetap ditunda).
 2. **Kompresi respons (P3)** — ✅ middleware gzip, rute transfer di-skip.
 3. **Re-render frontend (P6, P12)** — ✅ P6 (pisah context) + P12 (guard scroll listener + memoize value).
 4. **Timeout transfer (P5)** — ✅ ternyata sudah tertangani (`liftTransferDeadlines`); audit awal keliru menandainya.

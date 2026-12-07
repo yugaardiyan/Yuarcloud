@@ -31,7 +31,12 @@ const maxThumbSourceBytes = 80 << 20 // 80 MiB
 // self-hosted front end caps this (Nextcloud's preview_concurrency_new, oCIS's
 // THUMBNAILS_MAX_CONCURRENT_REQUESTS) for the same reason: one decode is cheap,
 // a folder of them at once is not.
-const maxConcurrentRenders = 4
+//
+// The cap is two rather than four because it multiplies imageproc.MaxSourcePixels:
+// 2 × 64 MP × 4 bytes is about 512 MB of decoded bitmap in the worst case, which
+// a small appliance can absorb. Thumbnails are lazy and cached, so the lower
+// ceiling costs little in practice.
+const maxConcurrentRenders = 2
 
 // previewCacheRetention is how long a generated preview is kept during a sweep.
 // A preview is regenerated on demand, so an entry older than this is only ever

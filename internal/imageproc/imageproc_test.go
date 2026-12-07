@@ -2,6 +2,9 @@ package imageproc
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -136,4 +139,61 @@ func TestRenderRejectsUnsupported(t *testing.T) {
 	if _, _, err := NewRenderer(1).Render(bytes.NewReader(nil), "image/gif", 128); err == nil {
 		t.Fatal("expected an error for image/gif")
 	}
+}
+
+// The per-side cap alone still lets through a large landscape frame; the pixel
+// cap is what actually bounds decoded memory.
+func TestTooLarge(t *testing.T) {
+	cases := []struct {
+		w, h int
+		want bool
+	}{
+		{100, 100, false},
+		{0, 0, false},
+		{12001, 10, true},    // per-side cap
+		{10, 12001, true},    // per-side cap
+		{12000, 9000, true},  // 108 MP: passes per-side, fails pixels
+		{12000, 12000, true}, // 144 MP
+		{8000, 8000, false},  // exactly 64 MP
+		{8001, 8000, true},   // just over 64 MP
+		{8192, 6144, false},  // a 50 MP phone photo still fits
+	}
+	for _, c := range cases {
+		if got := tooLarge(c.w, c.h); got != c.want {
+			t.Errorf("tooLarge(%d, %d) = %v, want %v", c.w, c.h, got, c.want)
+		}
+	}
+}
+
+// Exercise the guard through Render, not just the helper. DecodeConfig reads
+// only the PNG header, so this never allocates the 432 MB the image claims.
+func TestRenderRejectsTooManyPixels(t *testing.T) {
+	_, _, err := NewRenderer(1).Render(bytes.NewReader(pngHeader(12000, 9000)), "image/png", 128)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Render(108 MP) error = %v, want ErrTooLarge", err)
+	}
+}
+
+// pngHeader builds just enough of a PNG for image.DecodeConfig to read the
+// dimensions: the signature and a valid IHDR chunk, with no image data.
+func pngHeader(w, h uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], w)
+	binary.BigEndian.PutUint32(ihdr[4:], h)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // colour type: truecolour
+	// compression, filter, interlace all 0, already zeroed.
+
+	const chunkType = "IHDR"
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	buf.WriteString(chunkType)
+	buf.Write(ihdr)
+	crc := crc32.NewIEEE()
+	crc.Write([]byte(chunkType))
+	crc.Write(ihdr)
+	_ = binary.Write(&buf, binary.BigEndian, crc.Sum32())
+	return buf.Bytes()
 }

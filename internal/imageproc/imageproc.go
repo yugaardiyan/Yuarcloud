@@ -44,6 +44,15 @@ const (
 	// preview that gives up.
 	MaxSourceDimension = 12000
 
+	// MaxSourcePixels caps total pixels as a second bound beside
+	// MaxSourceDimension. The per-side cap alone still admits a 12000×9000
+	// frame — 108 MP, about 432 MB once decoded to RGBA — and a couple of those
+	// in flight at once is enough to exhaust a small appliance. 64 MP keeps the
+	// worst case per render near 256 MB, so the render concurrency limit bounds
+	// total decode memory to a figure the host can actually hold. A 50 MP phone
+	// photo (8192×6144) still fits; a 108 MP one does not.
+	MaxSourcePixels = 64_000_000
+
 	// MinWidth and MaxWidth bound a requested preview width. Below the floor a
 	// downscale is not worth the round trip; above the ceiling there are more
 	// pixels than any screen shows.
@@ -60,7 +69,7 @@ const (
 var ErrUnsupported = errors.New("imageproc: unsupported image type")
 
 // ErrTooLarge is returned when the source's dimensions exceed
-// MaxSourceDimension.
+// MaxSourceDimension or its pixel count exceeds MaxSourcePixels.
 var ErrTooLarge = errors.New("imageproc: image is too large to preview")
 
 // Renderer renders previews, at most a fixed number at a time.
@@ -146,6 +155,13 @@ func mimeBase(mime string) string {
 	return strings.ToLower(strings.TrimSpace(mime))
 }
 
+// tooLarge reports whether a source's dimensions exceed either the per-side cap
+// or the pixel cap. Both bounds are checked before any bitmap is allocated.
+func tooLarge(width, height int) bool {
+	return width > MaxSourceDimension || height > MaxSourceDimension ||
+		int64(width)*int64(height) > MaxSourcePixels
+}
+
 // Render decodes src, applies its EXIF orientation, scales it to fit within
 // maxDim×maxDim (never enlarging a smaller image), and re-encodes it. It
 // returns the encoded bytes and their MIME type.
@@ -180,7 +196,7 @@ func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, strin
 	if err != nil {
 		return nil, "", err
 	}
-	if cfg.Width > MaxSourceDimension || cfg.Height > MaxSourceDimension {
+	if tooLarge(cfg.Width, cfg.Height) {
 		return nil, "", ErrTooLarge
 	}
 
