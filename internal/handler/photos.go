@@ -1,15 +1,20 @@
 package handler
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/yuarcloud/yuarcloud/internal/imageproc"
 	"github.com/yuarcloud/yuarcloud/internal/model"
+	"github.com/yuarcloud/yuarcloud/internal/scope"
 )
 
 // This file is the photo timeline: the flat, newest-first view of every image
@@ -77,6 +82,9 @@ func (h *FileHandler) Photos(c *gin.Context) {
 	for i := range files {
 		out = append(out, toResponse(sc, &files[i]))
 	}
+
+	// Start dating old photos in the background; it never delays this response.
+	h.scheduleTakenAtBackfill(sc)
 
 	c.JSON(http.StatusOK, gin.H{
 		"files":    out,
@@ -192,4 +200,136 @@ func (h *FileHandler) captureTakenAt(file *model.File, taken *time.Time) {
 		return
 	}
 	file.TakenAt = taken
+}
+
+// The lazy EXIF backfill.
+//
+// Capture time is normally persisted when a thumbnail is first rendered. That
+// leaves one gap: a photo whose thumbnail was already cached before this
+// feature existed never re-renders, so its date is never read and the timeline
+// falls back to its upload time. Rather than a startup job that would stall
+// boot and touch the whole library at once, the timeline nudges a small
+// background pass every time it is opened. It reads only the head of each file
+// — EXIF lives in the leading bytes — and remembers what it has already looked
+// at, so a library with no EXIF is not re-read forever.
+const (
+	backfillBatch  = 40        // files read per pass
+	backfillScan   = 200       // rows examined per pass
+	backfillPrefix = 512 << 10 // bytes read per file; the APP1 header is at the front
+)
+
+// exifMimeWhere limits the backfill to the formats the reader understands;
+// reading a PNG or a WebP would only ever come back empty.
+const exifMimeWhere = "(mime_type IN ('image/jpeg', 'image/jpg', 'image/tiff', 'image/tif'))"
+
+// takenAtBackfill is the backfill's per-handler state: the files already
+// looked at, how far the scan has advanced, and whether a pass is in flight so
+// overlapping visits do not stack.
+type takenAtBackfill struct {
+	mu        sync.Mutex
+	attempted map[uuid.UUID]struct{}
+	offset    int
+	running   bool
+}
+
+// scheduleTakenAtBackfill launches one pass if none is running. It returns
+// immediately; the pass runs on a detached goroutine with its own background
+// context, because the request that triggered it is about to end.
+func (h *FileHandler) scheduleTakenAtBackfill(sc scope.Scope) {
+	if h == nil || h.db == nil || h.storage == nil {
+		return
+	}
+	b := &h.photosBackfill
+	b.mu.Lock()
+	if b.running {
+		b.mu.Unlock()
+		return
+	}
+	b.running = true
+	if b.attempted == nil {
+		b.attempted = make(map[uuid.UUID]struct{})
+	}
+	offset := b.offset
+	b.mu.Unlock()
+
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			b.running = false
+			b.mu.Unlock()
+		}()
+		h.runTakenAtBackfill(sc, offset)
+	}()
+}
+
+func (h *FileHandler) runTakenAtBackfill(sc scope.Scope, offset int) {
+	b := &h.photosBackfill
+	b.mu.Lock()
+	if b.attempted == nil {
+		b.attempted = make(map[uuid.UUID]struct{})
+	}
+	b.mu.Unlock()
+
+	var files []model.File
+	if err := scoped(sc, h.db).
+		Where("is_trashed = ? AND is_dir = ?", false, false).
+		Where("taken_at IS NULL").
+		Where(exifMimeWhere).
+		Order("updated_at DESC").
+		Offset(offset).
+		Limit(backfillScan).
+		Find(&files).Error; err != nil {
+		return
+	}
+
+	tried := 0
+	for i := range files {
+		if tried >= backfillBatch {
+			break
+		}
+		f := &files[i]
+
+		b.mu.Lock()
+		_, seen := b.attempted[f.ID]
+		if !seen {
+			b.attempted[f.ID] = struct{}{}
+		}
+		b.mu.Unlock()
+		if seen {
+			continue
+		}
+		tried++
+
+		if taken, ok := h.readTakenAt(f.Path); ok {
+			// Same guard the render path uses: never overwrite a date another
+			// pass already found.
+			h.db.Model(&model.File{}).
+				Where("id = ? AND taken_at IS NULL", f.ID).
+				Update("taken_at", taken) //nolint:errcheck
+		}
+	}
+
+	b.mu.Lock()
+	// A short window is the end of the scan; wrap so files added since are seen
+	// on the next pass.
+	if len(files) < backfillScan {
+		b.offset = 0
+	} else {
+		b.offset = offset + backfillScan
+	}
+	b.mu.Unlock()
+}
+
+// readTakenAt reads the head of a file and pulls its capture time, if any.
+func (h *FileHandler) readTakenAt(path string) (time.Time, bool) {
+	reader, err := h.storage.Read(context.Background(), path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer reader.Close() //nolint:errcheck
+	head, err := io.ReadAll(io.LimitReader(reader, backfillPrefix))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return imageproc.TakenAt(head)
 }

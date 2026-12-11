@@ -36,6 +36,9 @@ type FileHandler struct {
 	// files.name (see database.SetupSearchIndex). Read once at construction; when
 	// false, search stays on the LIKE fallback.
 	searchIndex bool
+	// photosBackfill is the lazy EXIF backfill the timeline drives. It lives on
+	// the handler rather than in a package global so tests get a clean slate.
+	photosBackfill takenAtBackfill
 }
 
 func NewFileHandler(db *gorm.DB, storage storage.StorageBackend, authService *auth.AuthService) *FileHandler {

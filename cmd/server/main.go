@@ -220,30 +220,48 @@ func main() {
 
 	// Rate limiting
 	//
-	// Upload endpoints are exempt. Chunked upload is one request per chunk by
-	// design (a 4 GB file is 410), so counting it against 120 requests/minute
-	// stopped every large file part-way through with a 429 — a 2 GB test died
-	// at chunk 118. Auth, the per-chunk body limit, max_file_size and the
-	// user's quota are what bound an upload; the bucket does not.
-	isFileTransfer := func(c *gin.Context) bool {
+	// The bucket guards the authenticated API, and only that. Three families
+	// are exempt, for the same reason each time: the bucket was never what kept
+	// them safe, and counting them breaks normal use.
+	//
+	//   - Anything outside /api: the SPA shell, its bundles, the logo. A single
+	//     page load fetches dozens, which alone consumed the burst.
+	//   - Uploads: chunked upload is one request per chunk by design (a 4 GB
+	//     file is 410), so counting it against 120/minute stopped every large
+	//     file part-way with a 429 — a 2 GB test died at chunk 118.
+	//   - Media: previews and downloads are one request per tile and a range or
+	//     two per video, so the photo timeline tripped the ceiling on its own
+	//     and the user saw missing thumbnails on an idle server. These routes
+	//     stay bounded by the short-lived single-file token that unlocks them
+	//     and by being read-only.
+	//
+	// Auth, the per-chunk body limit, max_file_size and the user's quota bound
+	// the exempt paths; the bucket does not.
+	skipRateLimit := func(c *gin.Context) bool {
 		path := c.Request.URL.Path
-		return path == "/api/files/upload" ||
+		if !strings.HasPrefix(path, "/api/") {
+			return true
+		}
+		if path == "/api/files/upload" ||
 			strings.HasPrefix(path, "/api/files/upload/chunked") ||
 			path == "/api/files/tus" ||
 			strings.HasPrefix(path, "/api/files/tus/") ||
 			// A visitor uploading into a write share takes the same chunked
-			// path, one request per chunk. Counting those against the bucket
-			// stops a large file part-way through exactly as it did for the
-			// signed-in uploader. Both transports are covered: the tus base
-			// ("/shares/<token>/tus") is the one that carries no "/upload".
+			// path, one request per chunk. Both transports are covered: the tus
+			// base ("/shares/<token>/tus") is the one with no "/upload".
 			(strings.HasPrefix(path, "/api/shares/") &&
-				(strings.Contains(path, "/upload") || strings.Contains(path, "/tus")))
+				(strings.Contains(path, "/upload") || strings.Contains(path, "/tus"))) {
+			return true
+		}
+		// Media reads only; the token-minting POSTs stay counted.
+		return c.Request.Method == http.MethodGet &&
+			(strings.HasSuffix(path, "/preview") || strings.Contains(path, "/download"))
 	}
 	if cfg.RateLimit.Enabled {
 		router.Use(middleware.RateLimitMiddleware(
 			cfg.RateLimit.RequestsPerMinute,
 			len(cfg.Server.TrustedProxies) > 0,
-			isFileTransfer,
+			skipRateLimit,
 		))
 	}
 
