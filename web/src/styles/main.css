@@ -4364,9 +4364,11 @@ input.input[type='number'] {
 
 /* Both menus sit on one vertical grid: an item is 28px, a divider takes 9px
    (1px rule + 4px either side), and the account head is 33px plus a 4px gap.
-   That makes Account (head + gap + two items) and Create (three items + one
-   divider) both 93px of content, so the two menus are exactly the same height
-   and opening one after the other no longer shifts the bottom edge. */
+   Account is head + gap + three items (Photos, Settings, Sign out); Create is
+   three items and one divider. They were the same height until Photos moved
+   under the account name and added one 28px row. The two open from different
+   buttons, so the difference is only visible when one closes and the other
+   opens in the same place; the shared row rhythm is what still lines them up. */
 .capsule-menu-item {
   display: flex;
   align-items: center;
@@ -4388,6 +4390,15 @@ input.input[type='number'] {
 
 .capsule-menu-item:hover {
   background: var(--bg-hover);
+}
+
+/* The open view's own item stays lit while the menu is up, so the marker that
+   used to live on a capsule disc survives the move. Weight carries it as well
+   as tint, so it never reads by color alone. */
+.capsule-menu-item[data-current],
+.capsule-menu-item[data-current]:hover {
+  background: var(--bg-selected);
+  font-weight: 600;
 }
 
 .capsule-menu-item.danger {

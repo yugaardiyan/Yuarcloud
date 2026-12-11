@@ -5,7 +5,6 @@ import {
 } from 'lucide-react'
 import {
   MyCloudGlyph, NewFolderGlyph, AddUserGlyph, SaveConfigGlyph, ReloadGlyph, TrashGlyph,
-  PhotosGlyph,
 } from './icons'
 import { useAuth } from '../context/AuthContext'
 import { useFiles } from '../context/FileContext'
@@ -280,22 +279,6 @@ export default function CapsuleToolbar() {
             <TrashGlyph />
           </button>
         )}
-
-        {/* Photos is omitted while a batch is marked: the marked layout maps
-            the three nav slots plus Account onto its four actions, and an extra
-            slot would push that mapping out of place. */}
-        {!marking && (
-          <button
-            className="capsule-btn"
-            data-active={onPhotos || undefined}
-            onClick={() => go(() => navigate('/photos'))}
-            title="Photos"
-            aria-label="Photos"
-            aria-pressed={onPhotos}
-          >
-            <PhotosGlyph />
-          </button>
-        )}
       </div>
 
       {/* Account — in select mode the same slot becomes Copy. */}
@@ -325,8 +308,8 @@ export default function CapsuleToolbar() {
             aria-label="Account"
             aria-expanded={menu === 'account'}
             aria-haspopup="true"
-            data-active={onSettings || undefined}
-            aria-current={onSettings ? 'page' : undefined}
+            data-active={(onSettings || onPhotos) || undefined}
+            aria-current={(onSettings || onPhotos) ? 'page' : undefined}
           >
             <span className="capsule-avatar">
               {(user?.display_name || user?.username || 'U')[0].toUpperCase()}
@@ -338,6 +321,21 @@ export default function CapsuleToolbar() {
               <div className="capsule-menu-head">
                 <div className="capsule-menu-name">{user?.display_name || user?.username}</div>
               </div>
+
+              {/* Photos is a view of its own, not a folder, so it sits here with
+                  the account's other non-folder destinations instead of in the
+                  folder nav. It used to be a capsule disc; the pill reads
+                  calmer with one fewer, and the route marker follows it to the
+                  account button like Settings does. */}
+              <button
+                className="capsule-menu-item"
+                role="menuitem"
+                data-current={onPhotos || undefined}
+                aria-current={onPhotos ? 'page' : undefined}
+                onClick={() => go(() => navigate('/photos'))}
+              >
+                Photos
+              </button>
 
               {/* Settings is an admin-only surface. */}
               {isAdmin && (
