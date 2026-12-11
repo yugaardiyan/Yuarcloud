@@ -5967,6 +5967,23 @@ input.input[type='number'] {
   background: var(--bg-tertiary);
 }
 
+/* The fallback glyph a tile draws when it has no thumbnail to show: while one
+   is being fetched, when one cannot be produced, and under a video whose frame
+   the browser has not painted. The drive reuses its icon slot for this, but a
+   tile is much larger than that slot, so the glyph is sized here instead. The
+   mid grey is used rather than the light one the drive gives a plain file: the
+   light grey drops to 2.9:1 on the tile's blue, under the 3:1 floor. */
+.photo-tile .file-thumb svg,
+.memory-item .file-thumb svg {
+  width: 40px;
+  height: 40px;
+}
+
+.photo-tile .file-thumb,
+.memory-item .file-thumb {
+  color: var(--text-secondary);
+}
+
 /* The open target fills the tile; the star rides on top as a sibling so two
    interactive elements are never nested. */
 .photo-open {

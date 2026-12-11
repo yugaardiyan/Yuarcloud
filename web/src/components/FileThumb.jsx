@@ -77,7 +77,12 @@ export default function FileThumb({ item, srcFor = signedInSrcFor, width = THUMB
 
   return (
     <span className="file-thumb" ref={ref}>
-      {!(showMedia && loaded) && <FileIcon item={item} />}
+      {/* The glyph keeps the slot until the media is actually on screen. An
+          image clears it on load, because a decoded image has painted. A video
+          can fire loadeddata with a frame the browser never draws, leaving an
+          empty tile, so its glyph stays underneath and only gets covered once
+          a frame really renders. */}
+      {(!(showMedia && loaded) || kind === 'video') && <FileIcon item={item} />}
       {showMedia && (
         kind === 'video' ? (
           <video
