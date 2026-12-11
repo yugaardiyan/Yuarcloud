@@ -254,6 +254,12 @@ export const fileApi = {
   folderTree: () => api.get('/files/folders/tree'),
   folderFlat: () => api.get('/files/folders/flat'),
 
+  // Photo timeline. `filter` is "favorites" to show only starred files; the
+  // server pages by offset and says whether a next page exists.
+  photos: (params = {}) => api.get('/files/photos', { params }),
+  memories: () => api.get('/files/photos/memories'),
+  setFavorite: (id, favorite) => api.patch(`/files/${id}/favorite`, { favorite }),
+
   // Chunked upload
   initChunked: (data) => api.post('/files/upload/chunked/init', data),
   uploadChunk: (uploadId, index, blob, onProgress) => {

@@ -5809,3 +5809,257 @@ input.input[type='number'] {
     color: var(--text-primary);
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Photos
+   ---------------------------------------------------------------------------
+   The timeline: a filter row, an optional "On this day" rail, then square
+   tiles grouped under a date heading. It sits in the same rounded card as the
+   drive, so it reuses the shell and only adds what is new. Text colors are the
+   darker two greys rather than the light one: the headings and the year label
+   are small, and the light grey does not clear 4.5:1 on white at that size. */
+
+.photos-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.photos-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.photos-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.photos-filter[data-active] {
+  background: var(--accent-primary-light);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* On this day: a horizontal rail of earlier years' same-day shots. */
+.memories {
+  margin-bottom: 20px;
+}
+
+.memories-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.memories-rail {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.memory-group {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memory-year {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--text-secondary);
+}
+
+.memory-items {
+  display: flex;
+  gap: 6px;
+}
+
+.memory-item {
+  flex: 0 0 auto;
+  width: 92px;
+  height: 92px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-tertiary);
+  cursor: pointer;
+}
+
+/* The date heading above each run of tiles. */
+.photo-day-label {
+  margin: 20px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.photo-day:first-child .photo-day-label {
+  margin-top: 4px;
+}
+
+/* auto-fill, not auto-fit: a short run of tiles keeps the small track size
+   instead of stretching a couple of photos across the whole card. The tile
+   grows with the viewport so a 1440px screen shows photos, not stamps. */
+.photos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 6px;
+}
+
+@media (min-width: 561px) {
+  .photos-grid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 8px;
+  }
+}
+
+@media (min-width: 900px) {
+  .photos-grid {
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  }
+}
+
+@media (min-width: 1200px) {
+  .photos-grid {
+    grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  }
+}
+
+.photo-tile {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-tertiary);
+}
+
+/* The open target fills the tile; the star rides on top as a sibling so two
+   interactive elements are never nested. */
+.photo-open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.photo-open:active {
+  filter: brightness(0.94);
+}
+
+.photo-open:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.photo-favorite {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.photo-favorite-dot {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  /* A scrim, not a fixed color: the heart has to stay legible over any photo,
+     bright or dark. Over white this lands at ~4:1 against the glyph. */
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.photo-favorite[data-on] .photo-favorite-dot {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--accent-danger);
+}
+
+.photo-favorite:focus-visible .photo-favorite-dot {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.photo-favorite:disabled {
+  cursor: default;
+}
+
+.photo-skeleton {
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+}
+
+.photos-sentinel {
+  display: flex;
+  justify-content: center;
+  padding: 22px 0 6px;
+}
+
+/* Hover-capable pointers only: on a phone there is no hover, so the star must
+   stay visible (and tappable) instead of being revealed on a gesture that
+   never comes. */
+@media (hover: hover) {
+  .photo-favorite {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--transition-fast);
+  }
+
+  .photo-tile:hover .photo-favorite,
+  .photo-tile:focus-within .photo-favorite {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .photos-filter:hover:not([data-active]) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+
+@media (max-width: 560px) {
+  .photos-filter {
+    height: 44px;
+    padding: 0 16px;
+    font-size: 14px;
+  }
+
+  .memory-item {
+    width: 84px;
+    height: 84px;
+  }
+}

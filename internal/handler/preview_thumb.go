@@ -96,16 +96,20 @@ func NewThumbService(store storage.StorageBackend, cacheDir string) (*ThumbServi
 // it handled the request. A false return leaves the response untouched, so the
 // caller falls back to serveInline — this is best-effort, and any decode
 // failure degrades to the original rather than to an error.
-func (s *ThumbService) ServeThumb(c *gin.Context, file *model.File, width int, cacheable bool) bool {
+//
+// The second result is the capture time read from the source on a fresh
+// render (nil on a cache hit or when the source carries no EXIF), so the
+// caller can persist it without reading the file a second time.
+func (s *ThumbService) ServeThumb(c *gin.Context, file *model.File, width int, cacheable bool) (bool, *time.Time) {
 	if s == nil || s.renderer == nil || file == nil || file.IsDir {
-		return false
+		return false, nil
 	}
 	if !imageproc.Supported(file.MimeType) {
-		return false
+		return false, nil
 	}
 	width = imageproc.NormalizeWidth(width)
 	if width == 0 || file.Size > maxThumbSourceBytes {
-		return false
+		return false, nil
 	}
 	// Snap to a fixed tier so the cache holds a handful of sizes per image
 	// rather than one file per requested width.
@@ -113,12 +117,14 @@ func (s *ThumbService) ServeThumb(c *gin.Context, file *model.File, width int, c
 
 	outMime := imageproc.OutputMime(file.MimeType)
 	data, err := os.ReadFile(s.cachePath(file, width, outMime))
+	var taken *time.Time
 	if err != nil {
-		rendered, renderedMime, rerr := s.render(c.Request.Context(), file, width)
+		rendered, renderedMime, renderedTaken, rerr := s.render(c.Request.Context(), file, width)
 		if rerr != nil {
-			return false
+			return false, nil
 		}
 		data, outMime = rendered, renderedMime
+		taken = renderedTaken
 		s.writeCache(file, width, outMime, data)
 	}
 
@@ -130,13 +136,13 @@ func (s *ThumbService) ServeThumb(c *gin.Context, file *model.File, width int, c
 	// If-Modified-Since and Range on its own — which is what keeps a repeat
 	// open cheap even past the browser's max-age.
 	http.ServeContent(c.Writer, c.Request, file.Name, file.UpdatedAt, bytes.NewReader(data))
-	return true
+	return true, taken
 }
 
-func (s *ThumbService) render(ctx context.Context, file *model.File, width int) ([]byte, string, error) {
+func (s *ThumbService) render(ctx context.Context, file *model.File, width int) ([]byte, string, *time.Time, error) {
 	reader, err := s.store.Read(ctx, file.Path)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer reader.Close() //nolint:errcheck
 	// file.Size is only a hint: an adopted or migrated row can understate the
@@ -144,7 +150,7 @@ func (s *ThumbService) render(ctx context.Context, file *model.File, width int) 
 	// Cap the read at the same limit ServeThumb trusts, plus one byte, so an
 	// over-limit source is bounded and fails the decode instead of being read
 	// into memory in full.
-	return s.renderer.Render(io.LimitReader(reader, maxThumbSourceBytes+1), file.MimeType, width)
+	return s.renderer.RenderWithTakenAt(io.LimitReader(reader, maxThumbSourceBytes+1), file.MimeType, width)
 }
 
 // cachePath keys a preview on the file, the requested width, and the source's

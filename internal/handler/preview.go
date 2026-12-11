@@ -156,8 +156,11 @@ func (h *FileHandler) PreviewFile(c *gin.Context) {
 	// what keeps a multi-megabyte photo from crossing a slow link in full. It is
 	// best-effort: anything ServeThumb cannot render falls through to the
 	// original below.
-	if h.thumbs != nil && h.thumbs.ServeThumb(c, file, previewWidth(c.Query("w")), true) {
-		return
+	if h.thumbs != nil {
+		if handled, taken := h.thumbs.ServeThumb(c, file, previewWidth(c.Query("w")), true); handled {
+			h.captureTakenAt(file, taken)
+			return
+		}
 	}
 
 	serveInline(c, h.storage, file, true)

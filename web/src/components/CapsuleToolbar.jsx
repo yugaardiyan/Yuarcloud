@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import {
   MyCloudGlyph, NewFolderGlyph, AddUserGlyph, SaveConfigGlyph, ReloadGlyph, TrashGlyph,
+  PhotosGlyph,
 } from './icons'
 import { useAuth } from '../context/AuthContext'
 import { useFiles } from '../context/FileContext'
@@ -129,7 +130,10 @@ export default function CapsuleToolbar() {
   // The marker follows the route instead: while Settings is up it belongs to
   // the account button, which is what opened it.
   const onSettings = location.pathname === '/admin' || location.pathname.startsWith('/admin/')
-  const driveTabActive = view.scope === 'drive' && !onSettings
+  // Photos is a route of its own, like Settings: the drive context is left as
+  // it was, so the current-view marker follows the route and not the scope.
+  const onPhotos = location.pathname === '/photos' || location.pathname.startsWith('/photos/')
+  const driveTabActive = view.scope === 'drive' && !onSettings && !onPhotos
 
   // Which Settings tab is up decides what the far-right slot does. The slot
   // keeps its position either way; only the glyph and the action change.
@@ -274,6 +278,22 @@ export default function CapsuleToolbar() {
             aria-pressed={view.scope === 'trash'}
           >
             <TrashGlyph />
+          </button>
+        )}
+
+        {/* Photos is omitted while a batch is marked: the marked layout maps
+            the three nav slots plus Account onto its four actions, and an extra
+            slot would push that mapping out of place. */}
+        {!marking && (
+          <button
+            className="capsule-btn"
+            data-active={onPhotos || undefined}
+            onClick={() => go(() => navigate('/photos'))}
+            title="Photos"
+            aria-label="Photos"
+            aria-pressed={onPhotos}
+          >
+            <PhotosGlyph />
           </button>
         )}
       </div>

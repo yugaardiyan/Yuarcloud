@@ -80,7 +80,7 @@ func TestThumbServiceRendersAndCaches(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, "/preview?w=64", nil)
-		if !svc.ServeThumb(c, file, 64, true) {
+		if handled, _ := svc.ServeThumb(c, file, 64, true); !handled {
 			t.Fatal("ServeThumb reported it did not handle the request")
 		}
 		return w
@@ -129,18 +129,18 @@ func TestThumbServiceDeclinesUnsupported(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/preview?w=64", nil)
 
-	if svc.ServeThumb(c, &model.File{Name: "clip.mp4", MimeType: "video/mp4"}, 64, true) {
+	if handled, _ := svc.ServeThumb(c, &model.File{Name: "clip.mp4", MimeType: "video/mp4"}, 64, true); handled {
 		t.Fatal("ServeThumb handled a video, want declined")
 	}
-	if svc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 0, true) {
+	if handled, _ := svc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 0, true); handled {
 		t.Fatal("ServeThumb handled a zero width, want declined")
 	}
-	if svc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 999999, true) {
+	if handled, _ := svc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 999999, true); handled {
 		t.Fatal("ServeThumb handled an out-of-range width, want declined")
 	}
 	// A nil service is the "feature off" state and must not panic.
 	var nilSvc *ThumbService
-	if nilSvc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 64, true) {
+	if handled, _ := nilSvc.ServeThumb(c, &model.File{Name: "a.jpg", MimeType: "image/jpeg"}, 64, true); handled {
 		t.Fatal("nil ThumbService handled a request")
 	}
 }

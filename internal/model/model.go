@@ -84,8 +84,15 @@ type File struct {
 	// were already on disk are explicitly false, so browsing an existing
 	// library does not retroactively consume the account's quota and deleting
 	// one of those files cannot release bytes that were never charged.
-	QuotaCharged *bool          `gorm:"default:true" json:"-"`
-	MimeType     string         `gorm:"size:100" json:"mime_type"`
+	QuotaCharged *bool  `gorm:"default:true" json:"-"`
+	MimeType     string `gorm:"size:100" json:"mime_type"`
+	// TakenAt is the capture time read from an image's EXIF (DateTimeOriginal).
+	// Nil means the file is not an image, carries no EXIF, or has not been
+	// indexed yet; the photo timeline falls back to UpdatedAt then.
+	TakenAt *time.Time `gorm:"index" json:"taken_at"`
+	// IsFavorite is the owner's star. It filters the timeline, it does not
+	// order it.
+	IsFavorite   bool           `gorm:"default:false;index" json:"is_favorite"`
 	IsDir        bool           `gorm:"default:false;index" json:"is_dir"`
 	Checksum     string         `gorm:"size:64" json:"checksum"` // SHA256
 	StorageType  string         `gorm:"size:20;default:'local'" json:"storage_type"`
@@ -311,16 +318,18 @@ type UserResponse struct {
 }
 
 type FileResponse struct {
-	ID        uuid.UUID  `json:"id"`
-	Name      string     `json:"name"`
-	Path      string     `json:"path"`
-	Size      int64      `json:"size"`
-	MimeType  string     `json:"mime_type"`
-	IsDir     bool       `json:"is_dir"`
-	Checksum  string     `json:"checksum"`
-	ParentID  *uuid.UUID `json:"parent_id"`
-	IsTrashed bool       `json:"is_trashed"`
-	TrashedAt *time.Time `json:"trashed_at"`
+	ID         uuid.UUID  `json:"id"`
+	Name       string     `json:"name"`
+	Path       string     `json:"path"`
+	Size       int64      `json:"size"`
+	MimeType   string     `json:"mime_type"`
+	IsDir      bool       `json:"is_dir"`
+	IsFavorite bool       `json:"is_favorite"`
+	TakenAt    *time.Time `json:"taken_at"`
+	Checksum   string     `json:"checksum"`
+	ParentID   *uuid.UUID `json:"parent_id"`
+	IsTrashed  bool       `json:"is_trashed"`
+	TrashedAt  *time.Time `json:"trashed_at"`
 	// OriginalPath is only exposed for trashed items, so the client can label
 	// where a file will return to on restore.
 	OriginalPath string    `json:"original_path,omitempty"`
@@ -347,6 +356,8 @@ func ToFileResponse(f *File) FileResponse {
 		Size:         f.Size,
 		MimeType:     f.MimeType,
 		IsDir:        f.IsDir,
+		IsFavorite:   f.IsFavorite,
+		TakenAt:      f.TakenAt,
 		Checksum:     f.Checksum,
 		ParentID:     f.ParentID,
 		IsTrashed:    f.IsTrashed,

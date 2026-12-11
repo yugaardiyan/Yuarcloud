@@ -25,6 +25,7 @@ import (
 	"image"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/disintegration/imaging"
 
@@ -166,12 +167,20 @@ func tooLarge(width, height int) bool {
 // maxDim×maxDim (never enlarging a smaller image), and re-encodes it. It
 // returns the encoded bytes and their MIME type.
 func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, string, error) {
+	data, outMime, _, err := r.RenderWithTakenAt(src, mime, maxDim)
+	return data, outMime, err
+}
+
+// RenderWithTakenAt renders like Render and, when the source carries EXIF,
+// also returns its capture time. Reading the tag here costs nothing extra: the
+// source is already buffered for the decode.
+func (r *Renderer) RenderWithTakenAt(src io.Reader, mime string, maxDim int) ([]byte, string, *time.Time, error) {
 	if !Supported(mime) {
-		return nil, "", ErrUnsupported
+		return nil, "", nil, ErrUnsupported
 	}
 	maxDim = NormalizeWidth(maxDim)
 	if maxDim == 0 {
-		return nil, "", ErrUnsupported
+		return nil, "", nil, ErrUnsupported
 	}
 
 	// Take the render slot before reading the source, not after.
@@ -189,20 +198,20 @@ func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, strin
 	// caller caps how big it lets this get (see maxThumbSourceBytes).
 	raw, err := io.ReadAll(src)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	if tooLarge(cfg.Width, cfg.Height) {
-		return nil, "", ErrTooLarge
+		return nil, "", nil, ErrTooLarge
 	}
 
 	img, err := imaging.Decode(bytes.NewReader(raw), imaging.AutoOrientation(true))
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
 	if b := img.Bounds(); b.Dx() > maxDim || b.Dy() > maxDim {
@@ -220,7 +229,11 @@ func (r *Renderer) Render(src io.Reader, mime string, maxDim int) ([]byte, strin
 		err = imaging.Encode(&buf, img, imaging.JPEG, imaging.JPEGQuality(jpegQuality))
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	return buf.Bytes(), outMime, nil
+	var taken *time.Time
+	if t, ok := TakenAt(raw); ok {
+		taken = &t
+	}
+	return buf.Bytes(), outMime, taken, nil
 }

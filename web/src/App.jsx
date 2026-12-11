@@ -21,6 +21,7 @@ import { POST_LOGIN_REDIRECT } from './utils/postLoginRedirect'
  */
 const Admin = lazy(() => import('./pages/Admin'))
 const ShareView = lazy(() => import('./pages/ShareView'))
+const Photos = lazy(() => import('./pages/Photos'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 
 /** Sends an old /s/<token> share link to its /yc/<token> equivalent. */
@@ -139,6 +140,7 @@ export default function App() {
           <Route path="cloud/*" element={<Drive />} />
           <Route path="trash" element={<Drive />} />
           <Route path="search" element={<Drive />} />
+          <Route path="photos" element={<Photos />} />
           <Route path="admin" element={<RequireAuth adminOnly><Admin /></RequireAuth>} />
           <Route path="admin/*" element={<RequireAuth adminOnly><Admin /></RequireAuth>} />
         </Route>

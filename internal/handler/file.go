@@ -203,16 +203,20 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 			continue
 		}
 		response = append(response, model.FileResponse{
-			ID:        dbFile.ID,
-			Name:      f.Name,
-			Path:      relOf(sc, f.Path),
-			Size:      dbFile.Size,
-			MimeType:  dbFile.MimeType,
-			IsDir:     f.IsDir,
-			Checksum:  dbFile.Checksum,
-			ParentID:  dbFile.ParentID,
-			CreatedAt: dbFile.CreatedAt,
-			UpdatedAt: dbFile.UpdatedAt,
+			ID:       dbFile.ID,
+			Name:     f.Name,
+			Path:     relOf(sc, f.Path),
+			Size:     dbFile.Size,
+			MimeType: dbFile.MimeType,
+			IsDir:    f.IsDir,
+			// Favorite and capture time travel with the row so the drive list
+			// can draw its star without a second request.
+			IsFavorite: dbFile.IsFavorite,
+			TakenAt:    dbFile.TakenAt,
+			Checksum:   dbFile.Checksum,
+			ParentID:   dbFile.ParentID,
+			CreatedAt:  dbFile.CreatedAt,
+			UpdatedAt:  dbFile.UpdatedAt,
 		})
 	}
 

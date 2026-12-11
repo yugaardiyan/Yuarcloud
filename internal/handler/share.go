@@ -478,8 +478,10 @@ func (h *ShareHandler) PreviewSharedFile(c *gin.Context) {
 	// visitor on a slow link is not made to pull the original. It is not marked
 	// cacheable, though: a share can be revoked, and a copy in the browser would
 	// outlive the revocation.
-	if h.thumbs != nil && h.thumbs.ServeThumb(c, target, previewWidth(c.Query("w")), false) {
-		return
+	if h.thumbs != nil {
+		if handled, _ := h.thumbs.ServeThumb(c, target, previewWidth(c.Query("w")), false); handled {
+			return
+		}
 	}
 
 	serveInline(c, h.storage, target, false)

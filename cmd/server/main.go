@@ -327,6 +327,10 @@ func main() {
 			{
 				files.GET("", fileHandler.ListFiles)
 				files.GET("/search", fileHandler.Search)
+				// The photo timeline. Registered before /:id so the static
+				// path wins the match, the way /search already does.
+				files.GET("/photos", fileHandler.Photos)
+				files.GET("/photos/memories", fileHandler.Memories)
 				files.GET("/folders/tree", fileHandler.FolderTree)
 				files.GET("/folders/flat", fileHandler.FlatFolderList)
 				files.GET("/shared", fileHandler.ListShared)
@@ -353,6 +357,7 @@ func main() {
 				files.POST("/download-token", fileHandler.IssueBatchDownloadToken)
 				files.DELETE("/:id", fileHandler.DeleteFile)
 				files.PATCH("/:id/rename", fileHandler.RenameFile)
+				files.PATCH("/:id/favorite", fileHandler.SetFavorite)
 				files.POST("/:id/move", fileHandler.MoveFile)
 				files.POST("/:id/copy", fileHandler.CopyFile)
 

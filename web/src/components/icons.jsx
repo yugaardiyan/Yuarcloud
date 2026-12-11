@@ -86,6 +86,17 @@ export function SaveConfigGlyph({ size = 19 }) {
   )
 }
 
+/** Photos: a framed picture with a sun and a ridge line. */
+export function PhotosGlyph({ size = 19 }) {
+  return (
+    <svg {...attrs(size, { strokeLinejoin: 'round' })}>
+      <rect x="3" y="4.75" width="18" height="14.5" rx="2.75" />
+      <circle cx="8.5" cy="9.75" r="1.6" />
+      <path d="M3.5 16.75 8 12.5l3 2.75 3.4-3.05 4.1 4.05" />
+    </svg>
+  )
+}
+
 /** Trash: a lidded bin. */
 export function TrashGlyph({ size = 19 }) {
   return (

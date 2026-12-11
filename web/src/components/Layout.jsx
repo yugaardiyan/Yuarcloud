@@ -18,7 +18,7 @@ import ContextMenuProvider from './ContextMenuProvider'
 // otherwise miss the card and the header alignment that every other listing
 // has — visible as the page background bleeding through where the card should
 // be.
-const CARDED_ROUTES = ['/cloud', '/trash', '/search', '/admin']
+const CARDED_ROUTES = ['/cloud', '/trash', '/search', '/photos', '/admin']
 
 /*
  * Pages that render the status bar. Admin used to be the exception — card but
