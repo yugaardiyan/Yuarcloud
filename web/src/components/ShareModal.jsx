@@ -42,7 +42,7 @@ const UPLOAD_POLICY = {
   users: { label: 'Signed-in users' },
 }
 
-export default function ShareModal({ fileId, fileIds, fileName, isDir = false, onClose, onCreated }) {
+export default function ShareModal({ fileId, fileIds, fileName, isDir = false, onClose, onCreated, zIndex }) {
   // A multi-item share sends its whole set and opens one public page listing
   // all of it. The single-item form keeps sending file_id, so older callers
   // and the server's original contract are unchanged.
@@ -204,7 +204,14 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
   }
 
   return createPortal(
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div
+      className="modal-overlay"
+      style={zIndex != null ? { zIndex } : undefined}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-modal-title"
+    >
       <div className="modal share-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           {/* The title states what the dialog is showing. With links already on
@@ -405,6 +412,7 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
           confirmLabel="Ok"
           cancelLabel="Cancel"
           danger
+          zIndex={zIndex != null ? zIndex + 1 : undefined}
           onConfirm={confirmDeleteShare}
           onCancel={() => setPendingDelete(null)}
         />

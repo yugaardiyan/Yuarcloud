@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  X, Download, ChevronLeft, ChevronRight, FileWarning,
+  X, Download, ChevronLeft, ChevronRight, FileWarning, Share2,
 } from 'lucide-react'
 import { KIND, kindOf, canPreview, formatSize, previewGroupOf, GROUP_LABEL, GROUP_SINGULAR } from '../utils/fileType'
 
@@ -12,6 +12,7 @@ import { claimKeyboard } from '../utils/keyboardOwner'
 import ImageViewer from './preview/ImageViewer'
 import VideoPlayer from './preview/VideoPlayer'
 import { TextViewer, SheetViewer, DocViewer, UnsupportedPreview } from './preview/ParsedViewers'
+import ShareModal from './ShareModal'
 
 /**
  * The viewer every file opens in.
@@ -67,8 +68,13 @@ export default function PreviewModal({
   fetchUrlFor = fileApi.previewBlobUrl,
   // Share the page skips the token exchange entirely.
   needsPreviewToken = true,
+  // Whether the viewer offers to create a share link. The public share page
+  // turns this off: its visitor has no account to create one with.
+  canShare = true,
 }) {
   const kind = kindOf(item)
+
+  const [shareOpen, setShareOpen] = useState(false)
 
   const prev = useCallback(() => onNavigate(-1), [onNavigate])
   const next = useCallback(() => onNavigate(1), [onNavigate])
@@ -191,6 +197,10 @@ export default function PreviewModal({
 
   useEffect(() => {
     const onKey = (e) => {
+      // The share dialog opens over the viewer and owns the keyboard while it
+      // is up. Without this guard one Escape would close both, and an arrow key
+      // aimed at the dialog would page the file behind it.
+      if (shareOpen) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -210,7 +220,7 @@ export default function PreviewModal({
     // Capture phase so the Drive's own arrow/Enter shortcuts do not fire.
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [onClose, prev, next])
+  }, [onClose, prev, next, shareOpen])
 
   // A directory has nothing to render, and a preview URL for one would 400.
   // Drive already filters these out of the navigation list; this is the
@@ -218,81 +228,119 @@ export default function PreviewModal({
   if (!item || item.is_dir) return null
 
   return (
-    createPortal(
-      <div className="preview-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name}>
-        <div className="preview-shell" onClick={(e) => e.stopPropagation()}>
+    <>
+      {createPortal(
+        <div className="preview-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name}>
+          <div className="preview-shell" onClick={(e) => e.stopPropagation()}>
 
-          <header className="preview-header">
-            <div className="preview-title">
-              <span className="preview-title-name" title={item.name}>{item.name}</span>
-              <span className="preview-title-meta">
-                {meta.kindLabel}{meta.ext && meta.ext !== meta.kindLabel ? ` · ${meta.ext}` : ''} · {meta.size}
-                {/* Only worth showing when the arrows are actually there. */}
-                {seriesLabel && <span className="preview-title-series"> · {seriesLabel}</span>}
-              </span>
-            </div>
-
-            <div className="preview-actions">
-              {/* Navigation lives in the header, not floating over the body.
-                  A video fills the whole area edge to edge, so overlaid arrows
-                  sat on top of the picture itself. Here they cannot overlap
-                  anything, for any format. */}
-              {series && (
-                <div className="preview-pager">
-                  <button
-                    className="preview-nav"
-                    onClick={prev}
-                    title={series.at > 1 ? `Previous ${series.singular}` : 'First in this series'}
-                    aria-label={`Previous ${series.singular}`}
-                    disabled={series.at <= 1}
-                  >
-                    <ChevronLeft size={17} />
-                  </button>
-                  <button
-                    className="preview-nav"
-                    onClick={next}
-                    title={series.at < series.total ? `Next ${series.singular}` : 'Last in this series'}
-                    aria-label={`Next ${series.singular}`}
-                    disabled={series.at >= series.total}
-                  >
-                    <ChevronRight size={17} />
-                  </button>
-                </div>
-              )}
-
-              <button className="preview-action" onClick={() => onDownload(item)} title="Download" aria-label="Download">
-                <Download size={16} />
-                <span>Download</span>
-              </button>
-              <button className="preview-action preview-action-close" onClick={onClose} title="Close" aria-label="Close preview">
-                <X size={18} />
-              </button>
-            </div>
-          </header>
-
-          <div className="preview-body">
-            {tokenError ? (
-              <div className="preview-fallback">
-                <FileWarning size={28} />
-                <p>{tokenError}</p>
+            <header className="preview-header">
+              <div className="preview-title">
+                <span className="preview-title-name" title={item.name}>{item.name}</span>
+                <span className="preview-title-meta">
+                  {meta.kindLabel}{meta.ext && meta.ext !== meta.kindLabel ? ` · ${meta.ext}` : ''} · {meta.size}
+                  {/* Only worth showing when the arrows are actually there. */}
+                  {seriesLabel && <span className="preview-title-series"> · {seriesLabel}</span>}
+                </span>
               </div>
-            ) : (
-              <PreviewBody
-                item={item}
-                kind={kind}
-                streamUrl={streamUrl}
-                blobUrl={blobUrl}
-                viewable={canPreview(item)}
-                streamPending={!streamUrl}
-                onPage={onNavigate}
-                canPage={!!series}
-              />
-            )}
+
+              <div className="preview-actions">
+                {/* Navigation lives in the header, not floating over the body.
+                    A video fills the whole area edge to edge, so overlaid arrows
+                    sat on top of the picture itself. Here they cannot overlap
+                    anything, for any format. */}
+                {series && (
+                  <div className="preview-pager">
+                    <button
+                      className="preview-nav"
+                      onClick={prev}
+                      title={series.at > 1 ? `Previous ${series.singular}` : 'First in this series'}
+                      aria-label={`Previous ${series.singular}`}
+                      disabled={series.at <= 1}
+                    >
+                      <ChevronLeft size={17} />
+                    </button>
+                    <button
+                      className="preview-nav"
+                      onClick={next}
+                      title={series.at < series.total ? `Next ${series.singular}` : 'Last in this series'}
+                      aria-label={`Next ${series.singular}`}
+                      disabled={series.at >= series.total}
+                    >
+                      <ChevronRight size={17} />
+                    </button>
+                  </div>
+                )}
+
+                {/* Download and Share are the two things a viewer does with the
+                    file it is showing, so they travel in one capsule rather
+                    than as two lone pills. */}
+                <div className="preview-capsule">
+                  <button
+                    type="button"
+                    className="preview-capsule-btn"
+                    onClick={() => onDownload(item)}
+                    title="Download"
+                    aria-label="Download"
+                  >
+                    <Download size={16} />
+                    <span>Download</span>
+                  </button>
+                  {canShare && (
+                    <button
+                      type="button"
+                      className="preview-capsule-btn"
+                      onClick={() => setShareOpen(true)}
+                      title="Share"
+                      aria-label="Share"
+                    >
+                      <Share2 size={16} />
+                      <span>Share</span>
+                    </button>
+                  )}
+                </div>
+                <button className="preview-action preview-action-close" onClick={onClose} title="Close" aria-label="Close preview">
+                  <X size={18} />
+                </button>
+              </div>
+            </header>
+
+            <div className="preview-body">
+              {tokenError ? (
+                <div className="preview-fallback">
+                  <FileWarning size={28} />
+                  <p>{tokenError}</p>
+                </div>
+              ) : (
+                <PreviewBody
+                  item={item}
+                  kind={kind}
+                  streamUrl={streamUrl}
+                  blobUrl={blobUrl}
+                  viewable={canPreview(item)}
+                  streamPending={!streamUrl}
+                  onPage={onNavigate}
+                  canPage={!!series}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      </div>,
-      document.body
-    )
+        </div>,
+        document.body
+      )}
+
+      {/* Sits outside the overlay's tree: a click inside the dialog would
+          otherwise bubble to the overlay's close handler and shut the viewer
+          too. It portals itself to the body, lifted above the viewer's layer. */}
+      {shareOpen && (
+        <ShareModal
+          fileId={item.id}
+          fileIds={[item.id]}
+          fileName={item.name}
+          zIndex={1200}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+    </>
   )
 }
 

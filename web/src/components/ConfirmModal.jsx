@@ -23,6 +23,7 @@ export default function ConfirmModal({
   simple = false,
   onConfirm,
   onCancel,
+  zIndex,
 }) {
   // Register as an open surface so document-level shortcuts stand down.
   // See utils/keyboardOwner — a shortcut asking "is anything open?" cannot be
@@ -36,6 +37,7 @@ export default function ConfirmModal({
   return createPortal(
     <div
       className="modal-overlay"
+      style={zIndex != null ? { zIndex } : undefined}
       onClick={onCancel}
       role="alertdialog"
       aria-modal="true"
