@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Heart, ImageOff, RefreshCw, Trash2 } from 'lucide-react'
 import { fileApi, apiError } from '../utils/api'
 import { previewGroupOf } from '../utils/fileType'
+import { useFiles } from '../context/FileContext'
 import FileThumb from '../components/FileThumb'
 import PreviewModal from '../components/PreviewModal'
 
@@ -109,6 +110,7 @@ function PhotoTile({ item, busy, onOpen, onToggleFavorite, onRemove }) {
 
 export default function Photos() {
   const navigate = useNavigate()
+  const { downloadItem } = useFiles()
 
   const [filter, setFilter] = useState('all')
   const [items, setItems] = useState([])
@@ -415,6 +417,7 @@ export default function Photos() {
           items={previewFiles}
           onNavigate={stepPreview}
           onClose={() => setPreviewId(null)}
+          onDownload={downloadItem}
         />
       )}
     </div>
