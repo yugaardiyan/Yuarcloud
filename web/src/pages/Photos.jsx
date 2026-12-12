@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Heart, ImageOff, RefreshCw } from 'lucide-react'
+import { Heart, ImageOff, RefreshCw, Trash2 } from 'lucide-react'
 import { fileApi, apiError } from '../utils/api'
 import { previewGroupOf } from '../utils/fileType'
 import FileThumb from '../components/FileThumb'
@@ -58,7 +58,28 @@ function groupByDay(items) {
   return groups
 }
 
-function PhotoTile({ item, busy, onOpen, onToggleFavorite }) {
+function PhotoTile({ item, busy, onOpen, onToggleFavorite, onRemove }) {
+  // A row the server could not find on disk: no image to open, no thumbnail
+  // coming. The tile keeps one action, removing the dead row.
+  if (item.missing) {
+    return (
+      <div className="photo-tile" data-missing="true">
+        <FileThumb item={item} width={TILE_WIDTH} />
+        <span className="photo-missing-label">File missing</span>
+        <button
+          type="button"
+          className="photo-remove"
+          disabled={busy}
+          aria-label={`Remove ${item.name} from the library`}
+          onClick={onRemove}
+        >
+          <span className="photo-favorite-dot">
+            <Trash2 size={15} />
+          </span>
+        </button>
+      </div>
+    )
+  }
   return (
     <div className="photo-tile">
       <button
@@ -98,6 +119,7 @@ export default function Photos() {
   const [memories, setMemories] = useState([])
   const [previewId, setPreviewId] = useState(null)
   const [busyFavorites, setBusyFavorites] = useState(() => new Set())
+  const [busyRemoves, setBusyRemoves] = useState(() => new Set())
 
   const scrollRef = useRef(null)
   const sentinelRef = useRef(null)
@@ -186,7 +208,8 @@ export default function Photos() {
   // uses: arrows step photo to photo, film to film.
   const previewFiles = useMemo(() => {
     if (!previewGroup) return previewItem ? [previewItem] : []
-    return items.filter((f) => !f.is_dir && previewGroupOf(f) === previewGroup)
+    // Missing rows are not steppable: they never open, so the arrows skip them.
+    return items.filter((f) => !f.is_dir && !f.missing && previewGroupOf(f) === previewGroup)
   }, [items, previewGroup, previewItem])
   const previewIndex = previewId ? previewFiles.findIndex((f) => f.id === previewId) : -1
   const stepPreview = useCallback(
@@ -222,6 +245,34 @@ export default function Photos() {
     [filter],
   )
 
+  // The bytes are already gone, so this deletes the row outright rather than
+  // moving a file to the trash. The tile leaves the list on success.
+  const removeMissing = useCallback(async (item) => {
+    setBusyRemoves((prev) => new Set(prev).add(item.id))
+    try {
+      await fileApi.remove(item.id, true)
+      setItems((prev) => prev.filter((f) => f.id !== item.id))
+    } catch {
+      // Leave the tile in place; the server is the source of truth.
+    } finally {
+      setBusyRemoves((prev) => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }, [])
+
+  // The memories rail only ever shows what it can draw; a missing capture would
+  // be a broken frame with nothing to open.
+  const memoriesShown = useMemo(
+    () =>
+      memories
+        .map((group) => ({ ...group, files: group.files.filter((f) => !f.missing) }))
+        .filter((group) => group.files.length > 0),
+    [memories],
+  )
+
   return (
     <div className="photos-page">
       <div className="drive-shell">
@@ -247,11 +298,11 @@ export default function Photos() {
             </button>
           </div>
 
-          {memories.length > 0 && (
+          {memoriesShown.length > 0 && (
             <section className="memories" aria-label="On this day">
               <h2 className="memories-title">On this day</h2>
               <div className="memories-rail">
-                {memories.map((group) => (
+                {memoriesShown.map((group) => (
                   <div className="memory-group" key={group.year}>
                     <div className="memory-year">{group.year}</div>
                     <div className="memory-items">
@@ -331,9 +382,10 @@ export default function Photos() {
                       <PhotoTile
                         key={item.id}
                         item={item}
-                        busy={busyFavorites.has(item.id)}
+                        busy={busyFavorites.has(item.id) || busyRemoves.has(item.id)}
                         onOpen={() => setPreviewId(item.id)}
                         onToggleFavorite={() => toggleFavorite(item)}
+                        onRemove={() => removeMissing(item)}
                       />
                     ))}
                   </div>

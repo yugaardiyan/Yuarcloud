@@ -34,6 +34,17 @@ const mediaWhere = "(mime_type LIKE 'image/%' OR mime_type LIKE 'video/%')"
 // instead of at the bottom.
 const mediaOrder = "COALESCE(taken_at, updated_at) DESC"
 
+// markMissing flags a row whose bytes are gone, so the timeline can say "file
+// missing" rather than draw a tile that never loads. It stats only this page.
+func (h *FileHandler) markMissing(ctx context.Context, f *model.File, resp *model.FileResponse) {
+	if h == nil || h.storage == nil || f == nil {
+		return
+	}
+	if ok, err := h.storage.Exists(ctx, f.Path); err == nil && !ok {
+		resp.Missing = true
+	}
+}
+
 // Photos returns a page of the timeline. Offset pagination is deliberate: the
 // view is a scroll, the filter is set, and an offset is what the browser can
 // carry across a refresh. A library large enough to make it expensive would
@@ -80,7 +91,9 @@ func (h *FileHandler) Photos(c *gin.Context) {
 
 	out := make([]model.FileResponse, 0, len(files))
 	for i := range files {
-		out = append(out, toResponse(sc, &files[i]))
+		resp := toResponse(sc, &files[i])
+		h.markMissing(c.Request.Context(), &files[i], &resp)
+		out = append(out, resp)
 	}
 
 	// Start dating old photos in the background; it never delays this response.
@@ -131,7 +144,9 @@ func (h *FileHandler) Memories(c *gin.Context) {
 			years = append(years, f.TakenAt.Year())
 		}
 		if len(byYear[f.TakenAt.Year()]) < memoriesPerYear {
-			byYear[f.TakenAt.Year()] = append(byYear[f.TakenAt.Year()], toResponse(sc, f))
+			resp := toResponse(sc, f)
+			h.markMissing(c.Request.Context(), f, &resp)
+			byYear[f.TakenAt.Year()] = append(byYear[f.TakenAt.Year()], resp)
 		}
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(years)))

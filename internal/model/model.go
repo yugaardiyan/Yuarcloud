@@ -335,6 +335,9 @@ type FileResponse struct {
 	OriginalPath string    `json:"original_path,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	// Missing marks a row whose bytes are gone from storage. Only the photo
+	// timeline fills it in; the client uses it to label the tile.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // FolderNode is a lightweight entry for the move/copy destination picker.

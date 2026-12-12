@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { ImageOff } from 'lucide-react'
 import { FileIcon } from './FileIcon'
 import { useInView } from '../hooks/useInView'
 import { ensurePreviewToken } from '../utils/previewToken'
@@ -46,13 +47,16 @@ async function signedInSrcFor(item, width) {
  */
 export default function FileThumb({ item, srcFor = signedInSrcFor, width = THUMB_WIDTH }) {
   const kind = thumbKindOf(item)
+  // A row the server flagged as gone. There is nothing to fetch, so the slot
+  // draws the media-missing glyph instead of trying and failing.
+  const missing = Boolean(kind && item.missing)
   const [ref, inView] = useInView()
   const [src, setSrc] = useState(null)
   const [failed, setFailed] = useState(false)
   const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
-    if (!kind || !inView) return undefined
+    if (!kind || missing || !inView) return undefined
     let cancelled = false
     setFailed(false)
     setLoaded(false)
@@ -71,7 +75,15 @@ export default function FileThumb({ item, srcFor = signedInSrcFor, width = THUMB
     // srcFor is deliberately not a dependency: it is a stable builder, and the
     // item identity and width are what change the result.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item?.id, kind, inView, width])
+  }, [item?.id, kind, missing, inView, width])
+
+  if (missing) {
+    return (
+      <span className="file-thumb" data-missing="true" ref={ref}>
+        <ImageOff className="file-thumb-missing" aria-hidden="true" />
+      </span>
+    )
+  }
 
   const showMedia = Boolean(kind && src && !failed)
 
