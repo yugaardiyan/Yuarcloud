@@ -5104,42 +5104,37 @@ input.input[type='number'] {
   color: var(--accent-danger);
 }
 
-/* Download and Share travel in one pill: they are the two things a viewer does
-   with the file it is showing, so they read as one control rather than two
-   lonely buttons beside the close. */
+/* Download and Share are round buttons, like the pager arrows and the close
+   action, sitting together in one capsule so the pair reads as a single group.
+   The capsule is the height of the buttons beside it, so the header row stays
+   even; the circles ride inside it on a hair of padding. */
 .preview-capsule {
   display: flex;
   align-items: center;
+  gap: 2px;
   height: 34px;
-  background: var(--bg-tertiary);
+  padding: 2px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-full);
-  overflow: hidden;
 }
 
 .preview-capsule-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 100%;
-  padding: 0 14px;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   color: var(--text-secondary);
-  background: none;
+  background: var(--bg-tertiary);
   border: none;
+  border-radius: var(--radius-full);
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-/* The seam between the halves, drawn on the second so the first keeps a clean
-   left edge. */
-.preview-capsule-btn + .preview-capsule-btn {
-  border-left: 1px solid var(--border-color);
-}
-
 .preview-capsule-btn:hover {
-  background: var(--bg-hover);
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 
@@ -5150,21 +5145,6 @@ input.input[type='number'] {
 .preview-capsule-btn:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
-}
-
-/* On a phone the header has no room for the words, and the download arrow and
-   the share glyph are unmistakable on their own. Square each half so the
-   capsule reads as a matching pair of icons beside the close action. */
-@media (max-width: 560px) {
-  .preview-capsule-btn {
-    width: 34px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  .preview-capsule-btn span {
-    display: none;
-  }
 }
 
 .preview-body {

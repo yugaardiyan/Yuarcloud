@@ -283,7 +283,6 @@ export default function PreviewModal({
                     aria-label="Download"
                   >
                     <Download size={16} />
-                    <span>Download</span>
                   </button>
                   {canShare && (
                     <button
@@ -294,7 +293,6 @@ export default function PreviewModal({
                       aria-label="Share"
                     >
                       <Share2 size={16} />
-                      <span>Share</span>
                     </button>
                   )}
                 </div>
