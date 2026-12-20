@@ -1,0 +1,66 @@
+# Yuarcloud: compose as installed on the personal ZimaOS server.
+#
+# Exported from the ZimaOS dashboard for cloud.yuar.my.id and kept here so the
+# install can be restored or compared after an update. The generic install
+# template is docker-compose.zimaos.yml.
+#
+# The JWT secret is not stored in this repo. Paste the server's own value back
+# before redeploying, or make a new one with: openssl rand -base64 48
+#
+# Image tag is `latest` here; the generic template pins a release tag instead.
+
+networks:
+  default:
+    name: yuarcloud
+services:
+  yuarcloud:
+    container_name: yuarcloud
+    deploy:
+      resources:
+        limits:
+          cpus: "2.00"
+          memory: 2GB
+        reservations:
+          cpus: "0.00"
+          memory: 256MB
+    environment:
+      TZ: Asia/Jakarta
+      YUAR_AUTH_JWT_SECRET: "PASTE-YOUR-OWN-64-CHARACTER-RANDOM-STRING-HERE"
+    healthcheck:
+      interval: 30s
+      retries: 3
+      start_period: 30s
+      test:
+        - CMD
+        - curl
+        - -f
+        - http://localhost:3103/health
+      timeout: 5s
+    image: ghcr.io/yugaardiyan/yuarcloud:latest
+    labels:
+      icon: https://cdn.jsdelivr.net/gh/yugaardiyan/Yuarcloud@v1.1/web/public/logo.png
+    network_mode: bridge
+    ports:
+      - mode: ingress
+        protocol: tcp
+        published: "3103"
+        target: 3103
+    restart: unless-stopped
+    volumes:
+      - source: /media/HDD/YuarCloud
+        target: /srv
+        type: bind
+      - source: /DATA/AppData/yuarcloud/config
+        target: /config
+        type: bind
+x-casaos:
+  hostname: cloud.yuar.my.id
+  icon: https://cdn.jsdelivr.net/gh/yugaardiyan/Yuarcloud@v1.1/web/public/logo.png
+  index: /
+  is_uncontrolled: false
+  main: yuarcloud
+  port_map: ""
+  scheme: http
+  store_app_id: yuarcloud
+  title:
+    custom: Yuarcloud
