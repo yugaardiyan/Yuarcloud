@@ -152,8 +152,23 @@ const COMPLETION_POLL_INTERVAL_MS = 2000
  */
 const COMPLETION_TIMEOUT_MS = 60 * 60 * 1000
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function waitForDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('upload cancelled'))
+      return
+    }
+    let timer
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('upload cancelled'))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -325,7 +340,7 @@ async function waitForTusCompletion(transport, uploadId, fileSize, signal, onPro
     }
 
     onProgress?.(99, fileSize, fileSize)
-    await sleep(COMPLETION_POLL_INTERVAL_MS)
+    await waitForDelay(COMPLETION_POLL_INTERVAL_MS, signal)
   }
 }
 
@@ -505,7 +520,7 @@ export async function uploadFileTus(file, {
 
         attempt += 1
         if (attempt > TUS_CHUNK_ATTEMPTS) throw error
-        await sleep(500 * 2 ** (attempt - 1))
+        await waitForDelay(500 * 2 ** (attempt - 1), signal)
 
         // A chunk that failed is evidence the size was too much for this link
         // — typically a request that outlived the proxy's window. Resending the

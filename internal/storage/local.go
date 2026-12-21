@@ -42,6 +42,10 @@ type LocalStorage struct {
 	// can remove a session while a PATCH is writing to it, and neither side
 	// sees the other's gin context.
 	tusLocks keyedlock.Locker
+
+	cleanupStop chan struct{}
+	cleanupDone chan struct{}
+	stopOnce    sync.Once
 }
 
 // isInternal reports whether a single directory entry belongs to the server.
@@ -100,6 +104,8 @@ func NewLocalStorageWithLimits(cfg *config.Config, limits *Limits) (*LocalStorag
 		tusDir:        tusDir,
 		limits:        limits,
 		activeUploads: make(map[string]*UploadSession),
+		cleanupStop:   make(chan struct{}),
+		cleanupDone:   make(chan struct{}),
 	}
 
 	// A crash or a restart leaves chunk directories with no session behind
@@ -114,6 +120,15 @@ func NewLocalStorageWithLimits(cfg *config.Config, limits *Limits) (*LocalStorag
 	go ls.cleanupRoutine()
 
 	return ls, nil
+}
+
+// Stop halts the chunk cleanup loop and waits for an in-flight sweep to finish.
+func (ls *LocalStorage) Stop() {
+	if ls == nil || ls.cleanupStop == nil || ls.cleanupDone == nil {
+		return
+	}
+	ls.stopOnce.Do(func() { close(ls.cleanupStop) })
+	<-ls.cleanupDone
 }
 
 // sweepOrphanedChunks removes chunk directories left by a previous process.
@@ -159,12 +174,18 @@ func (ls *LocalStorage) resolveTempPath(uploadID, filename string) string {
 }
 
 // safePathElement reduces a value to one path element that cannot climb out of
-// its parent.
+// its parent. Base leaves "." and ".." intact, so they are refused explicitly:
+// joined to a directory they would resolve to the directory itself or its
+// parent, the two things this function exists to prevent.
 func safePathElement(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	return filepath.Base(filepath.Clean(strings.ReplaceAll(raw, "\\", "/")))
+	base := filepath.Base(filepath.Clean(strings.ReplaceAll(raw, "\\", "/")))
+	if base == "." || base == ".." || base == "/" {
+		return ""
+	}
+	return base
 }
 
 func (ls *LocalStorage) Stat(ctx context.Context, path string) (*FileInfo, error) {

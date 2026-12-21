@@ -2,6 +2,7 @@ package handler
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -191,6 +192,17 @@ func (h *ShareHandler) GetShares(c *gin.Context) {
 	if ps := c.Query("page_size"); ps != "" {
 		fmt.Sscanf(ps, "%d", &pageSize)
 	}
+	// A zero/negative page or a huge page_size used to reach GORM directly:
+	// Limit(-1) disables the limit and returns the whole table, and a negative
+	// offset is an error. Keep both inside a sane window.
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	} else if pageSize > 100 {
+		pageSize = 100
+	}
 
 	var fileID *uuid.UUID
 	if raw := c.Query("file_id"); raw != "" {
@@ -253,6 +265,10 @@ func (h *ShareHandler) DeleteShare(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	if err := h.shareService.DeleteShare(ctx, userID, parsed); err != nil {
+		if errors.Is(err, share.ErrShareNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "share link not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete share"})
 		return
 	}

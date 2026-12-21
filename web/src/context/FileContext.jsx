@@ -28,12 +28,21 @@ const UploadContext = createContext(null)
  * still need its id. Without this the subtree flattens into the destination,
  * which is the exact failure the tree walk exists to prevent.
  */
-async function findFolderByPath(relPath, baseParentPath) {
+async function findFolderByPath(relPath, baseParentPath, cache) {
   try {
-    const response = await fileApi.folderFlat()
+    // Re-uploading a folder tree hits 409 once per existing directory. Fetching
+    // the flat list for every one of those turned a resume of 50 folders into
+    // 50 full folder-list requests; share one fetch for the whole batch.
+    if (!cache.foldersPromise) {
+      cache.foldersPromise = fileApi
+        .folderFlat()
+        .then((response) => response.data?.folders || [])
+    }
+    const folders = await cache.foldersPromise
     const wanted = baseParentPath ? `${baseParentPath}/${relPath}` : relPath
-    return (response.data?.folders || []).find((f) => f.path === wanted) || null
+    return folders.find((f) => f.path === wanted) || null
   } catch {
+    cache.foldersPromise = null
     return null
   }
 }
@@ -601,6 +610,7 @@ export function FileProvider({ children }) {
 
     // dirId: absolute path (relative to the destination) -> created folder id
     const dirId = new Map([['', baseParentId]])
+    const folderLookup = { foldersPromise: null }
     // A directory whose creation failed, and whose contents therefore have no
     // honest destination. They are skipped instead of falling back to the
     // parent, which is what used to flatten the tree.
@@ -619,7 +629,7 @@ export function FileProvider({ children }) {
       } catch (err) {
         // A 409 here means the folder is already there, which is a success for
         // our purposes — but we need its id to file the contents into it.
-        const existing = await findFolderByPath(dirPath, baseParentPath)
+        const existing = await findFolderByPath(dirPath, baseParentPath, folderLookup)
         if (!existing) {
           toast.error(apiError(err, `Could not create folder "${dirPath}"`))
           // Anything inside this directory would land in the wrong place.
@@ -807,7 +817,12 @@ export function FileProvider({ children }) {
     return { results, failures }
   }, [view])
 
-  const clearUploads = useCallback(() => setUploads([]), [])
+  // Keep in-progress rows: dismissing them hid live transfers whose only
+  // cancel button lived in the tray. Only terminal receipts are cleared.
+  const clearUploads = useCallback(
+    () => setUploads((prev) => prev.filter((u) => u.status === 'uploading' || u.status === 'pending')),
+    [],
+  )
 
   /**
    * Continue the uploads a previous visit left unfinished.

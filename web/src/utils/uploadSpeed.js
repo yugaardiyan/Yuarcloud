@@ -65,11 +65,12 @@ export function rateFromSamples(samples) {
   if (!Array.isArray(samples) || samples.length < 2) return null
 
   const last = samples[samples.length - 1]
-  let start = 0
+  let start = samples.length - 1
   for (let i = samples.length - 2; i >= 0; i -= 1) {
-    start = i
     const span = last.t - samples[i].t
-    if (span >= MIN_SPAN_MS || span >= MAX_SPAN_MS) break
+    if (span > MAX_SPAN_MS) break
+    start = i
+    if (span >= MIN_SPAN_MS) break
   }
 
   const seconds = (last.t - samples[start].t) / 1000

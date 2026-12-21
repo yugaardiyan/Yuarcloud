@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -126,7 +127,7 @@ func (h *FileHandler) TusCreate(c *gin.Context) {
 	parentPath := sc.Home
 	if parentID != nil {
 		var parent model.File
-		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ?", *parentID, true).Error; err != nil {
+		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ? AND is_trashed = ?", *parentID, true, false).Error; err != nil {
 			c.Header("Tus-Resumable", tusVersion)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "parent folder not found"})
 			return
@@ -135,6 +136,11 @@ func (h *FileHandler) TusCreate(c *gin.Context) {
 	}
 
 	targetPath := strings.TrimPrefix(filepath.Join(parentPath, filename), "/")
+	if reservedPath(targetPath) {
+		c.Header("Tus-Resumable", tusVersion)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot create items in a reserved location"})
+		return
+	}
 
 	// Refuse an occupied name before a byte is sent. The check is repeated at
 	// completion because a name can be taken while the upload is running.
@@ -365,7 +371,9 @@ func (h *FileHandler) TusPatch(c *gin.Context) {
 			snapshot := *upload
 			ip := c.ClientIP()
 			userAgent := c.GetHeader("User-Agent")
-			go h.finalizeTusAsync(snapshot, ip, userAgent)
+			if !h.background.start(func() { h.finalizeTusAsync(snapshot, ip, userAgent) }) {
+				h.finalizeTusAsync(snapshot, ip, userAgent)
+			}
 		}
 		c.Status(http.StatusNoContent)
 		return
@@ -471,18 +479,31 @@ func (h *FileHandler) TusDelete(c *gin.Context) {
 // chunked sessions use. The stored cleanup setting can change while the process
 // runs, so the interval is read after every tick rather than baked into a
 // ticker at construction.
-func (h *FileHandler) StartTusSweeper() {
+func (h *FileHandler) StartTusSweeper() func() {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var once sync.Once
 	go func() {
+		defer close(done)
 		for {
 			interval := h.storage.GetLimits().CleanupInterval()
 			if interval < 30*time.Second {
 				interval = 30 * time.Second
 			}
 			timer := time.NewTimer(interval)
-			<-timer.C
+			select {
+			case <-stop:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			h.sweepExpiredTus()
 		}
 	}()
+	return func() {
+		once.Do(func() { close(stop) })
+		<-done
+	}
 }
 
 // ReconcileTus deletes partial data files that no database row refers to, and

@@ -31,7 +31,6 @@ function Drive() {
     selectMode, exitSelectMode,
   } = files
 
-  const folderInputRef = useRef(null)
   const contentRef = useRef(null)
   const longPressTimer = useRef(null)
   const longPressAt = useRef(0)
@@ -75,6 +74,10 @@ function Drive() {
   // breadcrumb strip itself stays two crumbs wide and does not scroll.
   const [crumbMenuOpen, setCrumbMenuOpen] = useState(false)
   const crumbMenuRef = useRef(null)
+
+  useEffect(() => {
+    setCrumbMenuOpen(false)
+  }, [urlPath, view.scope])
 
   // ---------------------------------------------------------------- history
   //
@@ -657,8 +660,6 @@ function Drive() {
           )}
         </div>
       </div>
-
-      <input ref={folderInputRef} type="file" style={{ display: 'none' }} />
 
       {/* Delete / move-to-trash confirmation (menu, button, and keyboard). */}
       {deleteConfirm && (

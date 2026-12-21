@@ -92,15 +92,22 @@ func (h *FileHandler) FolderTree(c *gin.Context) {
 	// Nodes are held by pointer so appending to a parent's Children slice is
 	// visible through the map. "path ASC" guarantees parents come first.
 	nodes := make(map[string]*model.FolderNode, len(folders))
+	// Keyed by id, not the emitted path: for a scoped user the emitted path is
+	// relative to their home while the lookup map is keyed by the absolute path,
+	// so refreshing children through the relative path silently dropped every
+	// grandchild.
+	byID := make(map[uuid.UUID]*model.FolderNode, len(folders))
 	order := make([]string, 0, len(folders))
 	for i := range folders {
 		f := &folders[i]
-		nodes[f.Path] = &model.FolderNode{
+		node := &model.FolderNode{
 			ID:       f.ID,
 			Name:     f.Name,
 			Path:     relOf(sc, f.Path),
 			ParentID: f.ParentID,
 		}
+		nodes[f.Path] = node
+		byID[f.ID] = node
 		order = append(order, f.Path)
 	}
 
@@ -124,8 +131,7 @@ func (h *FileHandler) FolderTree(c *gin.Context) {
 		}
 		dst.Children = nil
 		for i := range src.Children {
-			childPath := src.Children[i].Path
-			child, ok := nodes[childPath]
+			child, ok := byID[src.Children[i].ID]
 			if !ok {
 				continue
 			}

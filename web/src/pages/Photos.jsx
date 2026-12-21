@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Heart, ImageOff, RefreshCw, Trash2 } from 'lucide-react'
+import toast from 'react-hot-toast'
 import { fileApi, apiError } from '../utils/api'
 import { previewGroupOf } from '../utils/fileType'
 import { useFiles } from '../context/FileContext'
@@ -118,6 +119,7 @@ export default function Photos() {
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState(null)
+  const [moreError, setMoreError] = useState(null)
   const [memories, setMemories] = useState([])
   const [previewId, setPreviewId] = useState(null)
   const [busyFavorites, setBusyFavorites] = useState(() => new Set())
@@ -135,8 +137,10 @@ export default function Photos() {
       if (replace) {
         setLoading(true)
         setError(null)
+        setMoreError(null)
       } else {
         setLoadingMore(true)
+        setMoreError(null)
       }
       try {
         const res = await fileApi.photos({ limit: PAGE, offset, filter })
@@ -144,10 +148,16 @@ export default function Photos() {
         const files = res.data?.files || []
         setItems((prev) => (replace ? files : prev.concat(files)))
         setHasMore(Boolean(res.data?.has_more))
+        setMoreError(null)
       } catch (err) {
         if (id !== requestId.current) return
-        setError(apiError(err, 'Could not load your photos.'))
-        if (replace) setItems([])
+        // A failed next page must not wipe the pages already on screen.
+        if (replace) {
+          setError(apiError(err, 'Could not load your photos.'))
+          setItems([])
+        } else {
+          setMoreError(apiError(err, 'Could not load more photos.'))
+        }
       } finally {
         if (id === requestId.current) {
           setLoading(false)
@@ -164,6 +174,7 @@ export default function Photos() {
     setItems([])
     setHasMore(false)
     setLoadingMore(false)
+    setMoreError(null)
     setPreviewId(null)
     loadPage(0, true)
   }, [loadPage])
@@ -188,7 +199,7 @@ export default function Photos() {
   // the manual path, so this also works without IntersectionObserver.
   useEffect(() => {
     const el = sentinelRef.current
-    if (!el || !hasMore || loading || loadingMore) return undefined
+    if (!el || !hasMore || loading || loadingMore || moreError) return undefined
     if (typeof IntersectionObserver === 'undefined') return undefined
     const observer = new IntersectionObserver(
       (entries) => {
@@ -200,19 +211,31 @@ export default function Photos() {
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [hasMore, loading, loadingMore, items.length, loadPage])
+  }, [hasMore, loading, loadingMore, moreError, items.length, loadPage])
 
   const groups = useMemo(() => groupByDay(items), [items])
 
-  const previewItem = previewId ? items.find((f) => f.id === previewId) : null
+  // Memories can be years older than anything loaded in the timeline pages, so
+  // the viewer has to be able to find an item outside `items`.
+  const memoryFiles = useMemo(
+    () => memories.flatMap((group) => group.files || []),
+    [memories],
+  )
+  const timelinePreviewItem = previewId ? items.find((f) => f.id === previewId) : null
+  const previewItem = timelinePreviewItem
+    || (previewId ? memoryFiles.find((f) => f.id === previewId) : null)
+    || null
   const previewGroup = useMemo(() => previewGroupOf(previewItem), [previewItem])
   // Page within the open file's own series, the same rule the drive viewer
-  // uses: arrows step photo to photo, film to film.
+  // uses: arrows step photo to photo, film to film. A memory opened from
+  // outside the loaded timeline stands alone instead of pointing at a negative
+  // index.
   const previewFiles = useMemo(() => {
     if (!previewGroup) return previewItem ? [previewItem] : []
+    if (!timelinePreviewItem) return previewItem ? [previewItem] : []
     // Missing rows are not steppable: they never open, so the arrows skip them.
     return items.filter((f) => !f.is_dir && !f.missing && previewGroupOf(f) === previewGroup)
-  }, [items, previewGroup, previewItem])
+  }, [items, previewGroup, previewItem, timelinePreviewItem])
   const previewIndex = previewId ? previewFiles.findIndex((f) => f.id === previewId) : -1
   const stepPreview = useCallback(
     (delta) => {
@@ -233,9 +256,10 @@ export default function Photos() {
         if (filter === 'favorites' && !next) {
           setItems((prev) => prev.filter((f) => f.id !== item.id))
         }
-      } catch {
+      } catch (err) {
         // The server is the source of truth; put the star back on failure.
         setItems((prev) => prev.map((f) => (f.id === item.id ? { ...f, is_favorite: !next } : f)))
+        toast.error(apiError(err, 'Could not update favorite.'))
       } finally {
         setBusyFavorites((prev) => {
           const nextBusy = new Set(prev)
@@ -254,8 +278,9 @@ export default function Photos() {
     try {
       await fileApi.remove(item.id, true)
       setItems((prev) => prev.filter((f) => f.id !== item.id))
-    } catch {
+    } catch (err) {
       // Leave the tile in place; the server is the source of truth.
+      toast.error(apiError(err, 'Could not remove this file.'))
     } finally {
       setBusyRemoves((prev) => {
         const next = new Set(prev)
@@ -396,13 +421,16 @@ export default function Photos() {
 
               {hasMore && (
                 <div ref={sentinelRef} className="photos-sentinel">
+                  {moreError && (
+                    <p className="empty-state-text" style={{ marginBottom: 8 }}>{moreError}</p>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => loadPage(items.length, false)}
                     disabled={loadingMore}
                   >
-                    {loadingMore ? 'Loading…' : 'Load more'}
+                    {loadingMore ? 'Loading…' : moreError ? 'Try again' : 'Load more'}
                   </button>
                 </div>
               )}

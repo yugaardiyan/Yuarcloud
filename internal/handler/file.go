@@ -39,6 +39,8 @@ type FileHandler struct {
 	// photosBackfill is the lazy EXIF backfill the timeline drives. It lives on
 	// the handler rather than in a package global so tests get a clean slate.
 	photosBackfill takenAtBackfill
+	// background tracks detached upload finalisation and EXIF backfill work.
+	background backgroundTracker
 }
 
 func NewFileHandler(db *gorm.DB, storage storage.StorageBackend, authService *auth.AuthService) *FileHandler {
@@ -354,9 +356,12 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 	parentIDStr := c.PostForm("parent_id")
 	var parentID *uuid.UUID
 	if parentIDStr != "" {
-		if pid, err := uuid.Parse(parentIDStr); err == nil {
-			parentID = &pid
+		pid, err := uuid.Parse(parentIDStr)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid parent_id"})
+			return
 		}
+		parentID = &pid
 	}
 
 	// Determine target path. Without a parent the upload lands in the
@@ -365,9 +370,11 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 	parentPath := sc.Home
 	if parentID != nil {
 		var parent model.File
-		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ?", *parentID, true).Error; err == nil {
-			parentPath = parent.Path
+		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ? AND is_trashed = ?", *parentID, true, false).Error; err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "parent folder not found"})
+			return
 		}
+		parentPath = parent.Path
 	}
 
 	safeName, ok := safeFilename(fileHeader.Filename)
@@ -378,6 +385,10 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 
 	targetPath := filepath.Join(parentPath, safeName)
 	targetPath = strings.TrimPrefix(targetPath, "/")
+	if reservedPath(targetPath) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot create items in a reserved location"})
+		return
+	}
 
 	// Check file size
 	if max := h.maxFileSize(); max > 0 && fileHeader.Size > max {
@@ -419,12 +430,9 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 		return
 	}
 
-	// Calculate checksum
+	// Checksums are optional and are only recorded when the transport supplied
+	// one (tus); opening the freshly written file just to discard it was dead I/O.
 	checksum := ""
-	if reader, err := h.storage.Read(context.Background(), targetPath); err == nil {
-		// In real implementation, calculate SHA256
-		reader.Close()
-	}
 
 	// Create DB record. Name and mime both read off the sanitised name, not the
 	// raw header — otherwise the row could disagree with the path it points at.

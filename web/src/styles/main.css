@@ -6172,3 +6172,15 @@ input.input[type='number'] {
     height: 84px;
   }
 }
+
+/* iOS Safari zooms the page when a focused field is under 16px, which makes the
+   login and share cards shift and scroll. Keep phone controls at 16px. */
+@media (max-width: 560px) {
+  input.input,
+  select.input,
+  textarea.input,
+  .login-input,
+  .capsule-search input {
+    font-size: 16px;
+  }
+}

@@ -132,34 +132,32 @@ func (h *FileHandler) ListTrash(c *gin.Context) {
 // row the unordered scan happened to reach last.
 func (h *FileHandler) trashRootOf(userID uuid.UUID, file *model.File) model.File {
 	root := *file
-	bestLen := -1
-
-	var candidates []model.File
-	// No owner filter, same reason as descendantsOf: trashing relocates the whole
-	// subtree regardless of who owns the rows inside it, so the ancestor of this
-	// row may well belong to someone else. Filtering here made a member's
-	// trashed file report itself as its own root, and restoring "that" renamed
-	// the file's own trash folder instead of the folder containing it.
+	// No owner filter, same reason as descendantsOf: the id naming the folder
+	// belongs to the root row regardless of who owns the rows inside it.
 	_ = userID
-	whereSubtree(h.db.Where("is_trashed = ?", true), "path", trashPrefixFor(file.ID)).
-		Find(&candidates)
 
-	for i := range candidates {
-		c := &candidates[i]
-		if c.ID == file.ID {
-			continue
-		}
-		// `file` lives inside c's folder, and c is not inside file's own.
-		if !strings.HasPrefix(file.Path, trashPrefixFor(c.ID)+"/") {
-			continue
-		}
-		if len(c.Path) > bestLen {
-			bestLen = len(c.Path)
-			root = *c
-		}
+	// The folder is "<trashRoot>/<rootID>/...", so the root id is the segment
+	// right after the trash root. The old query looked below the requested row's
+	// own folder and then tested prefixes that could never match, so it always
+	// returned the row itself; restoring or deleting a hidden descendant by id
+	// then renamed or removed a folder that did not exist.
+	rest := strings.TrimPrefix(file.Path, trashRoot+"/")
+	if rest == file.Path {
+		return root
 	}
-	_ = userID
-	return root
+	segment, _, _ := strings.Cut(rest, "/")
+	id, err := uuid.Parse(segment)
+	if err != nil || id == file.ID {
+		return root
+	}
+	var row model.File
+	if err := h.db.First(&row, "id = ? AND is_trashed = ?", id, true).Error; err != nil {
+		return root
+	}
+	if prefix := trashPrefixFor(id); row.Path != prefix && !strings.HasPrefix(row.Path, prefix+"/") {
+		return root
+	}
+	return row
 }
 
 // releaseSubtreeUsage frees the quota held by every owner of a subtree, in
@@ -325,24 +323,20 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 		return
 	}
 
+	// Restore the whole trashed subtree that physically lives under one folder.
+	root := h.trashRootOf(userID, &file)
+
 	// A trashed row now lives under .trash/, so the scope no longer covers it;
 	// check the destination it would come back to instead. Restoring must never
 	// be a way to write outside the home.
 	sc := reqScope(c)
-	restorePath := cleanPath(file.OriginalPath)
-	if restorePath == "" {
-		restorePath = file.Name
-	}
-	if !sc.Contains(restorePath) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "this item no longer belongs in your folder"})
-		return
-	}
-
-	// Restore the whole trashed subtree that physically lives under one folder.
-	root := h.trashRootOf(userID, &file)
 	restoreRoot := cleanPath(root.OriginalPath)
 	if restoreRoot == "" {
 		restoreRoot = root.Name
+	}
+	if !sc.Contains(restoreRoot) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "this item no longer belongs in your folder"})
+		return
 	}
 
 	// The name the item had when it was trashed is very likely back in use by now
@@ -415,11 +409,11 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 			}).Error; e != nil {
 			return e
 		}
-		return tx.Model(&file).Updates(map[string]interface{}{
+		return tx.Model(&root).Updates(map[string]interface{}{
 			"is_trashed":    false,
 			"trashed_at":    nil,
 			"original_path": "",
-			"path":          restorePath,
+			"path":          restoreRoot,
 		}).Error
 	})
 	if err != nil {
@@ -436,7 +430,7 @@ func (h *FileHandler) RestoreFromTrash(c *gin.Context) {
 	}
 
 	logAudit(h.db, c, userID, "restore", "file", &fileID, "Restored: "+file.Name)
-	c.JSON(http.StatusOK, gin.H{"message": "restored", "id": fileID, "path": restorePath})
+	c.JSON(http.StatusOK, gin.H{"message": "restored", "id": fileID, "path": restoreRoot})
 }
 
 func (h *FileHandler) DeletePermanently(c *gin.Context) {

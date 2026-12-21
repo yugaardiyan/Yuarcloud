@@ -82,6 +82,14 @@ func (h *AdminHandler) GetAuditLogs(c *gin.Context) {
 	if ps := c.Query("page_size"); ps != "" {
 		fmt.Sscanf(ps, "%d", &pageSize)
 	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 50
+	} else if pageSize > 200 {
+		pageSize = 200
+	}
 
 	ctx := c.Request.Context()
 	logs, total, err := h.adminService.GetAuditLogs(ctx, page, pageSize, action, userID)

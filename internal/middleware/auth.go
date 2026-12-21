@@ -267,13 +267,19 @@ func RateLimitMiddleware(requestsPerMinute int, trustProxy bool, skip func(*gin.
 
 	var mu sync.Mutex
 	clients := make(map[string]*client)
+	var lastSweep int64
 
 	// Entries are dropped as they expire. They used to only ever be replaced,
 	// never deleted, so the map grew one entry per distinct key forever — and
 	// the key is a client-controlled address, which turns that from a slow leak
-	// into unauthenticated memory exhaustion. Sweeping opportunistically on each
-	// call keeps it self-limiting with no background goroutine to shut down.
+	// into unauthenticated memory exhaustion. The sweep is throttled to once a
+	// minute: walking the whole map under the lock on every request made the
+	// limiter O(n) per call, and a bucket window is a minute long anyway.
 	sweep := func(now int64) {
+		if now-lastSweep < 60 {
+			return
+		}
+		lastSweep = now
 		for ip, entry := range clients {
 			if now > entry.resetTime {
 				delete(clients, ip)

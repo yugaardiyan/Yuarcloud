@@ -49,6 +49,12 @@ func (ls *LocalStorage) WriteChunk(ctx context.Context, uploadID string, chunkIn
 	}
 
 	_, duplicate := session.received[chunkIndex]
+	if duplicate {
+		if prevSize, ok := session.receivedSizes[chunkIndex]; ok && prevSize != size {
+			ls.mu.Unlock()
+			return false, ErrSizeMismatch
+		}
+	}
 
 	// Reject only when every chunk is already in hand and this one adds nothing.
 	// A duplicate arriving at the cap is still allowed, otherwise a retry of the
@@ -135,6 +141,23 @@ func (ls *LocalStorage) WriteChunk(ctx context.Context, uploadID string, chunkIn
 	// the write above simply overwrote the same path — it just must not be
 	// counted twice. Checked here, where recording the index is atomic with it.
 	if _, seen := live.received[chunkIndex]; seen {
+		if prevSize, ok := live.receivedSizes[chunkIndex]; ok && prevSize != size {
+			// A concurrent writer recorded a different length after our first
+			// check. The file is now `size` bytes, so keep the measured total
+			// aligned with what is actually on disk and enforce the ceiling.
+			delta := size - prevSize
+			if max := ls.limits.MaxFileSize(); max > 0 && live.ReceivedBytes+delta > max {
+				delete(live.received, chunkIndex)
+				delete(live.receivedSizes, chunkIndex)
+				live.UploadedChunks = len(live.received)
+				live.ReceivedBytes -= prevSize
+				ls.mu.Unlock()
+				os.Remove(chunkPath) //nolint:errcheck
+				return false, ErrFileTooLarge
+			}
+			live.ReceivedBytes += delta
+			live.receivedSizes[chunkIndex] = size
+		}
 		ls.mu.Unlock()
 		return false, nil
 	}
@@ -153,7 +176,7 @@ func (ls *LocalStorage) WriteChunk(ctx context.Context, uploadID string, chunkIn
 	// Through the setter, not inline: it also guards a nil map, and the
 	// bookkeeping it keeps (UploadedChunks) is the same counter the duplicate
 	// check above reads. Two copies of this is how they drift.
-	live.MarkReceived(chunkIndex)
+	live.MarkReceived(chunkIndex, size)
 	// Sliding expiry. A fixed TTL cannot be both generous enough for a 10 GB
 	// upload on a slow link and short enough to reclaim disk quickly — sized for
 	// the first, a stalled upload holds its chunks for the whole window. Pushing
@@ -350,9 +373,15 @@ func (ls *LocalStorage) GetDiskUsage(ctx context.Context, path string) (used, fr
 // at worst one old interval later, which for a sweep that only reclaims disk
 // space is the right trade against a goroutine that has to be torn down.
 func (ls *LocalStorage) cleanupRoutine() {
+	defer close(ls.cleanupDone)
 	for {
 		timer := time.NewTimer(ls.limits.CleanupInterval())
-		<-timer.C
+		select {
+		case <-ls.cleanupStop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 		ls.cleanupExpiredUploads()
 	}
 }
@@ -405,6 +434,7 @@ func (ls *LocalStorage) CreateUploadSession(uploadID, filename, targetPath strin
 		TotalChunks:    totalChunks,
 		UploadedChunks: 0,
 		received:       make(map[int]struct{}),
+		receivedSizes:  make(map[int]int64),
 		TempDir:        ls.resolveTempPath(uploadID, ""),
 		CreatedAt:      time.Now(),
 		ExpiresAt:      time.Now().Add(ttl),

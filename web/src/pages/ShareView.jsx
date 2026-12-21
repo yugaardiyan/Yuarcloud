@@ -670,13 +670,22 @@ export default function ShareView() {
     // await; the rest of a multi-file pick could disappear.
     const list = Array.from(picked || [])
     if (!list.length) return
-    // Queue each file as a row so the visitor sees per-file progress.
-    const items = list.map((f) => ({
-      id: `${f.name}-${f.size}-${Math.random().toString(36).slice(2, 8)}`,
-      name: f.name,
-      progress: 0,
-      status: 'uploading',
-    }))
+    // Register every row's controller before the loop, so a queued row can be
+    // cancelled instead of only the one currently transferring.
+    const items = list.map((f) => {
+      const id = `${f.name}-${f.size}-${Math.random().toString(36).slice(2, 8)}`
+      return {
+        id,
+        name: f.name,
+        progress: 0,
+        status: 'uploading',
+      }
+    })
+    const controllers = items.map((item) => {
+      const controller = new AbortController()
+      uploadControllers.current.set(item.id, controller)
+      return controller
+    })
     setUploads((prev) => [...prev, ...items])
 
     // The share folder, as opposed to the picked file the loop below shadows.
@@ -685,8 +694,13 @@ export default function ShareView() {
     for (let i = 0; i < list.length; i++) {
       const pickedFile = list[i]
       const meta = items[i]
-      const controller = new AbortController()
-      uploadControllers.current.set(meta.id, controller)
+      const controller = controllers[i]
+      if (controller.signal.aborted) {
+        uploadControllers.current.delete(meta.id)
+        speedRef.current.forget(meta.id)
+        updateUpload(meta.id, { status: 'cancelled' })
+        continue
+      }
       try {
         await uploadToShare(token, password, pickedFile, {
           parentId: folderId,

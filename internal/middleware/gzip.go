@@ -105,11 +105,9 @@ func skipGzipPath(p string) bool {
 		return true
 	case strings.HasPrefix(p, "/assets/"):
 		return true
-	case strings.HasPrefix(p, "/api/files/"):
-		return true
-	case strings.HasPrefix(p, "/api/shares/"):
-		return true
 	case strings.HasSuffix(p, "/tus"), strings.Contains(p, "/tus/"):
+		return true
+	case isRawAPIRoute(p):
 		return true
 	}
 
@@ -123,4 +121,17 @@ func skipGzipPath(p string) bool {
 		return true
 	}
 	return false
+}
+
+// isRawAPIRoute matches the endpoints under /api that stream file bytes or
+// archives. Their listings and JSON siblings (/api/files/photos, search,
+// /api/shares/<token>/children) are compressible, so the whole /api/files/
+// and /api/shares/ prefixes are no longer skipped wholesale.
+func isRawAPIRoute(p string) bool {
+	if !strings.HasPrefix(p, "/api/") {
+		return false
+	}
+	return strings.HasSuffix(p, "/preview") ||
+		strings.HasSuffix(p, "/download") ||
+		strings.HasSuffix(p, "/download-zip")
 }

@@ -82,7 +82,7 @@ func (h *FileHandler) InitChunkedUpload(c *gin.Context) {
 	parentPath := sc.Home
 	if req.ParentID != nil {
 		var parent model.File
-		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ?", *req.ParentID, true).Error; err != nil {
+		if err := scoped(sc, h.db).First(&parent, "id = ? AND is_dir = ? AND is_trashed = ?", *req.ParentID, true, false).Error; err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "parent folder not found"})
 			return
 		}
@@ -91,6 +91,10 @@ func (h *FileHandler) InitChunkedUpload(c *gin.Context) {
 
 	targetPath := filepath.Join(parentPath, req.Filename)
 	targetPath = strings.TrimPrefix(targetPath, "/")
+	if reservedPath(targetPath) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot create items in a reserved location"})
+		return
+	}
 
 	// Refuse a name that is already taken, here rather than at the end. The
 	// plain upload checks too, and without it a chunked upload spent the client's
@@ -377,7 +381,9 @@ func (h *FileHandler) CompleteChunkedUpload(c *gin.Context) {
 	if session.TotalSize >= chunkedAsyncAssemblyThreshold {
 		ip := c.ClientIP()
 		userAgent := c.GetHeader("User-Agent")
-		go h.finishChunkedUploadAsync(&session, userID, ip, userAgent)
+		if !h.background.start(func() { h.finishChunkedUploadAsync(&session, userID, ip, userAgent) }) {
+			h.finishChunkedUploadAsync(&session, userID, ip, userAgent)
+		}
 
 		c.JSON(http.StatusAccepted, gin.H{
 			"upload_id": uploadID,

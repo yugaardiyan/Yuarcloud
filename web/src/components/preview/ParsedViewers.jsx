@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect } from 'react'
 import { FileText, FileSpreadsheet, FileType, Archive } from 'lucide-react'
 import { KIND, kindOf, parseLimitFor } from '../../utils/fileType'
 
@@ -119,80 +119,89 @@ export function TextViewer({ url }) {
 
 /* ----------------------------------------------------------------- sheet -- */
 
+const SHEET_MAX_ROWS = 500
+const SHEET_MAX_COLS = 80
+
 export function SheetViewer({ url }) {
   const { status, data, error, tooBig } = useParsedFile(url, parseLimitFor(KIND.SHEET))
   const [active, setActive] = useState(0)
-  // xlsx is ~1 MB and mammoth ~1 MB; both load on demand so the initial
-  // bundle stays the same size for users who only ever open images.
-  const [XLSX, setXLSX] = useState(null)
+  const [parsed, setParsed] = useState(null)
 
+  // Parse and convert off the main thread. xlsx is loaded only by this worker,
+  // so users who never open a spreadsheet do not pay for it, and switching
+  // sheet tabs reads the already-prepared rows instead of parsing again.
   useEffect(() => {
-    if (status !== 'done' || !data || data.byteLength === 0) return
-    if (XLSX) return
-    import('xlsx').then((mod) => setXLSX(mod.default || mod)).catch(() => {})
-  }, [status, data, XLSX])
-
-  // Parsed once per file, not once per render.
-  //
-  // XLSX.read used to sit in the render body, so every render re-read the whole
-  // workbook: clicking a sheet tab re-parsed the file to show a different sheet
-  // of something already in memory, and any unrelated re-render — a resize,
-  // the parent re-rendering — did it again on the main thread. A workbook with
-  // a few thousand rows made every tab click a visible stall.
-  //
-  // Both memos sit above the early returns on purpose. A hook below one runs
-  // conditionally, the hook count changes between renders, and React tears the
-  // component down; so these compute a value instead of short-circuiting.
-  const parsed = useMemo(() => {
-    if (!XLSX || !data) return { workbook: null, parseError: null }
-    try {
-      return { workbook: XLSX.read(data, { type: 'array' }), parseError: null }
-    } catch (err) {
-      return { workbook: null, parseError: err.message || String(err) }
+    if (status !== 'done') {
+      setParsed(null)
+      return
     }
-  }, [XLSX, data])
+    if (!data || data.byteLength === 0) {
+      setParsed({ sheets: [], parseError: null })
+      return
+    }
 
-  const { workbook, parseError } = parsed
+    let cancelled = false
+    setParsed(null)
+    setActive(0)
+    const worker = new Worker(new URL('../../workers/sheetWorker.js', import.meta.url), { type: 'module' })
+    worker.onmessage = (event) => {
+      if (cancelled) return
+      const message = event.data || {}
+      setParsed(
+        message.error
+          ? { sheets: null, parseError: message.error }
+          : { sheets: message.sheets || [], parseError: null },
+      )
+    }
+    worker.onerror = (event) => {
+      if (cancelled) return
+      worker.terminate()
+      setParsed({
+        sheets: null,
+        parseError: event?.message || 'the spreadsheet reader could not start',
+      })
+    }
+    worker.postMessage({
+      buffer: data,
+      maxRows: SHEET_MAX_ROWS,
+      maxCols: SHEET_MAX_COLS,
+    })
 
-  const sheetName =
-    workbook && !parseError && workbook.SheetNames.length
-      ? workbook.SheetNames[Math.min(active, workbook.SheetNames.length - 1)]
-      : null
-
-  // Same reason: converting a sheet to rows is not cheap on a large one, and
-  // it depends on nothing but which sheet is showing.
-  const rows = useMemo(() => {
-    if (!XLSX || !workbook || !sheetName) return []
-    // Header row: 1 so column letters do not appear above the first data row.
-    return XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, blankrows: false, defval: '' })
-  }, [XLSX, workbook, sheetName])
+    return () => {
+      cancelled = true
+      worker.terminate()
+    }
+  }, [status, data])
 
   if (tooBig) return <TooBig />
   if (status === 'loading') return <div className="preview-loading">Loading…</div>
   if (error) return <div className="preview-fallback">Could not read this workbook ({error}).</div>
+  if (parsed?.parseError) {
+    return <div className="preview-fallback">This workbook could not be parsed ({parsed.parseError}).</div>
+  }
+  if (!parsed) return <div className="preview-loading">Preparing the spreadsheet reader…</div>
 
-  if (parseError) return <div className="preview-fallback">This workbook could not be parsed ({parseError}).</div>
-  if (!XLSX) return <div className="preview-loading">Preparing the spreadsheet reader…</div>
-  if (!workbook || workbook.SheetNames.length === 0) {
+  const sheets = parsed.sheets || []
+  if (sheets.length === 0) {
     return <div className="preview-fallback">This workbook has no sheets.</div>
   }
 
-  const MAX_ROWS = 500
-  const MAX_COLS = 80
-  const shown = rows.slice(0, MAX_ROWS)
-  const width = Math.min(shown.reduce((max, r) => Math.max(max, r.length), 0), MAX_COLS)
+  const activeIndex = Math.min(active, sheets.length - 1)
+  const sheet = sheets[activeIndex]
+  const rows = sheet.rows
+  const width = Math.min(rows.reduce((max, row) => Math.max(max, row.length), 0), SHEET_MAX_COLS)
 
   return (
     <div className="preview-sheet">
-      {workbook.SheetNames.length > 1 && (
+      {sheets.length > 1 && (
         <div className="preview-sheet-tabs">
-          {workbook.SheetNames.map((name, i) => (
+          {sheets.map((s, i) => (
             <button
-              key={name}
-              className={`preview-sheet-tab ${i === active ? 'is-active' : ''}`}
+              key={s.name}
+              className={`preview-sheet-tab ${i === activeIndex ? 'is-active' : ''}`}
               onClick={() => setActive(i)}
             >
-              {name}
+              {s.name}
             </button>
           ))}
         </div>
@@ -201,7 +210,7 @@ export function SheetViewer({ url }) {
       <div className="preview-sheet-scroll">
         <table>
           <tbody>
-            {shown.map((row, ri) => (
+            {rows.map((row, ri) => (
               <tr key={ri} className={ri === 0 ? 'is-header' : ''}>
                 {Array.from({ length: width }).map((_, ci) => {
                   const cell = row[ci]
@@ -220,9 +229,9 @@ export function SheetViewer({ url }) {
       </div>
 
       <div className="preview-sheet-foot">
-        Showing {Math.min(rows.length, MAX_ROWS).toLocaleString()} of {rows.length.toLocaleString()} rows
-        {width === MAX_COLS && `, first ${MAX_COLS} columns`}
-        {rows.length > MAX_ROWS && ' — download for the full sheet'}
+        Showing {Math.min(sheet.totalRows, SHEET_MAX_ROWS).toLocaleString()} of {sheet.totalRows.toLocaleString()} rows
+        {width === SHEET_MAX_COLS && `, first ${SHEET_MAX_COLS} columns`}
+        {sheet.totalRows > SHEET_MAX_ROWS && ' — download for the full sheet'}
       </div>
     </div>
   )

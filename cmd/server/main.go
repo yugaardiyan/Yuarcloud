@@ -62,7 +62,7 @@ func main() {
 	// here rather than inside Init so the goroutine belongs to main's lifetime
 	// alongside the chunk sweeper, rather than to a constructor whose caller
 	// may never have wanted a background job.
-	database.StartAuditRetention(db, database.AuditRetention)
+	stopAuditRetention := database.StartAuditRetention(db, database.AuditRetention)
 
 	// Initialize storage backend
 	store, err := storage.NewLocalStorage(cfg)
@@ -157,7 +157,7 @@ func main() {
 	// are known is remove any partial file whose row did not survive, and start
 	// the reclaim loop for abandoned ones.
 	fileHandler.ReconcileTus()
-	fileHandler.StartTusSweeper()
+	stopTusSweeper := fileHandler.StartTusSweeper()
 
 	// Setup Gin router
 	if cfg.Server.Mode == "release" {
@@ -189,7 +189,7 @@ func main() {
 
 	router := gin.New()
 	router.Use(gin.Recovery())
-	router.Use(gin.Logger())
+	router.Use(requestLogger())
 	// Compress text responses. Placed before CORS so the body is compressed
 	// regardless of how the request was routed, and skipped for the routes that
 	// stream file bytes.
@@ -238,24 +238,7 @@ func main() {
 	// Auth, the per-chunk body limit, max_file_size and the user's quota bound
 	// the exempt paths; the bucket does not.
 	skipRateLimit := func(c *gin.Context) bool {
-		path := c.Request.URL.Path
-		if !strings.HasPrefix(path, "/api/") {
-			return true
-		}
-		if path == "/api/files/upload" ||
-			strings.HasPrefix(path, "/api/files/upload/chunked") ||
-			path == "/api/files/tus" ||
-			strings.HasPrefix(path, "/api/files/tus/") ||
-			// A visitor uploading into a write share takes the same chunked
-			// path, one request per chunk. Both transports are covered: the tus
-			// base ("/shares/<token>/tus") is the one with no "/upload".
-			(strings.HasPrefix(path, "/api/shares/") &&
-				(strings.Contains(path, "/upload") || strings.Contains(path, "/tus"))) {
-			return true
-		}
-		// Media reads only; the token-minting POSTs stay counted.
-		return c.Request.Method == http.MethodGet &&
-			(strings.HasSuffix(path, "/preview") || strings.Contains(path, "/download"))
+		return rateLimitExempt(c.Request.Method, c.Request.URL.Path)
 	}
 	if cfg.RateLimit.Enabled {
 		router.Use(middleware.RateLimitMiddleware(
@@ -580,11 +563,12 @@ func main() {
 
 	// Start server
 	srv := &http.Server{
-		Addr:           fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
-		Handler:        router,
-		ReadTimeout:    cfg.Server.ReadTimeout,
-		WriteTimeout:   cfg.Server.WriteTimeout,
-		MaxHeaderBytes: cfg.Server.MaxHeaderBytes,
+		Addr:              fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.Server.ReadTimeout,
+		WriteTimeout:      cfg.Server.WriteTimeout,
+		MaxHeaderBytes:    cfg.Server.MaxHeaderBytes,
 	}
 
 	// Graceful shutdown
@@ -607,8 +591,19 @@ func main() {
 	defer cancel()
 
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+		log.Printf("Server forced to shutdown: %v", err)
+		if closeErr := srv.Close(); closeErr != nil {
+			log.Printf("Error closing server: %v", closeErr)
+		}
 	}
+
+	// Stop every background loop before closing its dependencies. In-flight
+	// upload finalisation and EXIF work finish first because they still write
+	// to storage and the database.
+	stopTusSweeper()
+	fileHandler.WaitBackground()
+	store.Stop()
+	stopAuditRetention()
 
 	// After the server stops answering, so nothing can still be mid-transaction.
 	// Under WAL this folds the write-ahead log back into the database file: a
@@ -617,6 +612,35 @@ func main() {
 	database.Shutdown(db)
 
 	log.Println("Server exited")
+}
+
+// rateLimitExempt reports whether a request must not consume the per-minute
+// API bucket. Transfers are one request per chunk and media reads are what a
+// gallery does at rest; preview tokens are minted once per visible thumbnail,
+// so counting them made a long timeline rate-limit its own images.
+func rateLimitExempt(method, path string) bool {
+	if !strings.HasPrefix(path, "/api/") {
+		return true
+	}
+	if path == "/api/files/upload" ||
+		strings.HasPrefix(path, "/api/files/upload/chunked") ||
+		path == "/api/files/tus" ||
+		strings.HasPrefix(path, "/api/files/tus/") ||
+		// A visitor uploading into a write share takes the same chunked
+		// path, one request per chunk. Both transports are covered: the tus
+		// base ("/shares/<token>/tus") is the one with no "/upload".
+		(strings.HasPrefix(path, "/api/shares/") &&
+			(strings.Contains(path, "/upload") || strings.Contains(path, "/tus"))) {
+		return true
+	}
+	if method == http.MethodPost &&
+		strings.HasPrefix(path, "/api/files/") &&
+		strings.HasSuffix(path, "/preview-token") {
+		return true
+	}
+	// Media reads only; the other token-minting POSTs stay counted.
+	return method == http.MethodGet &&
+		(strings.HasSuffix(path, "/preview") || strings.Contains(path, "/download"))
 }
 
 // defaultShippedAdminPass is the credential the example config, the repository

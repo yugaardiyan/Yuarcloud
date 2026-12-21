@@ -38,22 +38,23 @@ Baseline yang relevan: `go 1.23`, gin + gorm (SQLite/Postgres), frontend React+V
 Putaran implementasi lanjutan sesudah audit ini mengerjakan temuan berikut (semua disertai tes dan lolos `go test` + `npm run build`):
 
 - **P1 — diperbaiki.** `acquire()` dipindah sebelum `io.ReadAll` (`internal/imageproc/imageproc.go`), sehingga satu batas membatasi buffer + decode sekaligus.
-- **P3 — diperbaiki.** Middleware gzip baru (`internal/middleware/gzip.go`, `gzip_test.go`), dipasang di `cmd/server/main.go`; rute transfer/aset/gambar di-skip.
+- **P3 — diperbaiki.** Middleware gzip baru (`internal/middleware/gzip.go`, `gzip_test.go`), dipasang di `cmd/server/main.go`; hanya rute transfer mentah (`/preview`, `/download`, `/download-zip`, tus) dan aset biner yang di-skip, sedangkan JSON API (termasuk `/api/files/photos`, pencarian, dan children share) ikut dikompresi.
 - **P4 — diperbaiki.** `ListTrash` jadi linear: indeks folder sampah sekali, lalu tiap baris menguji leluhurnya (`internal/handler/file_trash.go`), plus tes (`file_trash_test.go`).
 - **P6 — diperbaiki.** State upload dipisah ke `UploadContext` dan nilai `FileContext` di-`useMemo` (`web/src/context/FileContext.jsx`); hanya `UploadTray` yang ikut tiap progress tick.
 - **P7 — diperbaiki.** Lebar pratinjau di-snap ke tier tetap (`imageproc.ClosestWidth`, tes `imageproc_test.go`) dan cache disapu berkala-diri (`preview_thumb.go`).
 - **P11 — diperbaiki.** sha256 assembly hanya dihitung bila klien mengirim checksum (`internal/storage/local_chunked.go`).
 - **P12 — diperbaiki.** Listener `scroll`/`resize` global kini bail saat menu tak terlihat, dan nilai `ContextMenuContext` di-`useMemo` (`web/src/components/ContextMenuProvider.jsx`).
-- **P8 — diperbaiki.** Operasi subtree tidak lagi menulis satu baris per perintah: rename dan move memakai satu `UPDATE` prefix-swap (`subtreePathExpr`/`rewriteDescendantPaths`), trash dan restore menulis seluruh subtree — termasuk akarnya — dalam satu `UPDATE`, dan copy memakai `CreateInBatches` (`internal/handler/file_query.go`, `file_rename.go`, `file_trash.go`). Tes menambah kasus nama multi-byte dan subtree trash (`subtree_ops_test.go`).
+- **P8 — diperbaiki.** Operasi subtree tidak lagi menulis satu baris per perintah: rename dan move memakai satu `UPDATE` prefix-swap (`subtreePathExpr`/`rewriteDescendantPaths`), trash dan restore menulis seluruh subtree — termasuk akarnya — dalam satu `UPDATE`, dan copy memakai `CreateInBatches` dengan ID clone serta `parent_id` yang ditentukan sebelum insert sehingga tidak perlu update leluhur pasca-copy (`internal/handler/file_query.go`, `file_rename.go`, `file_trash.go`). Tes menambah kasus nama multi-byte dan subtree trash (`subtree_ops_test.go`).
 - **P13 — diperbaiki.** Baris daftar memakai `content-visibility: auto` + `contain-intrinsic-size` (`web/src/styles/main.css` `.file-row`), sehingga folder berisi ribuan berkas hanya menata dan melukis baris di sekitar viewport. Tinggi baris seragam, jadi scrollbar tetap stabil.
 - **P17 — diperbaiki.** Pencocokan subtree/anak tidak lagi memakai wildcard di depan. Semua `path LIKE 'x/%'` diganti rentang setengah-terbuka `[x+"/", x+"0")` — batas byte yang sama dengan `scope.ScopeRange` — sehingga query memakai indeks `path` alih-alih `SCAN` tabel, dan membandingkan huruf besar/kecil persis (LIKE melipat ASCII). Berlaku untuk listing folder (`file.go`), adopsi entri disk (`file_adopt.go`), browse share (`share_browse.go`), rename/move (`rewriteDescendantPaths`), trash/restore, quota, delete, dan empty-trash (`file_trash.go`, `file_quota.go`). Tes: `subtree_range_test.go`.
 - **P9 — diperbaiki.** Pencarian substring tidak lagi memindai tabel. Indeks FTS5 tokenizer `trigram` (`internal/database/search_index.go`: tabel external-content `files_search` + tiga trigger sinkron) menjawab `name LIKE '%q%'` dari indeks; kueri < 3 karakter jatuh ke LIKE. Backfill sekali lewat marker; hanya SQLite (Postgres tetap LIKE). Build kini memakai tag `sqlite_fts5` (`Makefile`, `Dockerfile`); tanpa tag, indeks dilepas dan pencarian memakai LIKE dengan aman. Tes: `search_index_test.go`, `search_fts_test.go`.
 - **P2 — dimitigasi.** Decode tetap resolusi penuh, tetapi dibatasi keras: `MaxSourcePixels` (64 MP) di samping `MaxSourceDimension` (12000 px), dan `maxConcurrentRenders` 4→2. Puncak decode ≈ 512 MB; frame 108 MP ditolak sebelum bitmap dialokasikan. Decoder ber-skala (libvips) tetap tidak dipakai. Tes: `TestTooLarge`, `TestRenderRejectsTooManyPixels`.
+- **P14 — diperbaiki untuk spreadsheet.** Parsing dan konversi SheetJS dipindah ke Web Worker (`web/src/workers/sheetWorker.js`) dengan batas 500 baris × 80 kolom per lembar yang dikirim balik ke UI; `xlsx` kini hanya dimuat di chunk worker (`sheetWorker-*.js`). `mammoth` tetap di main thread karena bergantung pada `DOMParser`/`document`.
 
 Sengaja **belum** diubah agar tetap bedah dan aman:
 
 - **P2** — decoder ber-skala (dependensi baru) tetap tidak dipakai; risiko OOM dibatasi lewat batas piksel + concurrency (lihat catatan).
-- **P14, P15** — tetap rekomendasi; lihat catatan masing-masing. (**P14** sebagian terhalang: `mammoth/mammoth.browser` memakai `DOMParser`/`document`, yang tidak tersedia di Web Worker — hanya SheetJS (`xlsx`) yang aman dipindah.)
+- **P15** — tetap rekomendasi; lihat catatan. **P14** selesai untuk SheetJS; `mammoth/mammoth.browser` memakai `DOMParser`/`document`, yang tidak tersedia di Web Worker.
 - **P10, P16** — ternyata **tidak terpakai** lagi oleh frontend; bukan masalah (lihat catatan).
 - **P5** — ternyata **sudah** ditangani di kode (`liftTransferDeadlines`); tidak ada perubahan (lihat di bawah).
 
@@ -241,6 +242,7 @@ import('mammoth/mammoth.browser').then((m) => m.convertToHtml({ arrayBuffer: dat
 - Dampak: pemuatan pustaka sudah on-demand (bagus), tetapi parsing berjalan sinkron di main thread; spreadsheet/dokumen besar membekukan UI.
 - Perbaikan: pindahkan parsing ke Web Worker.
 - Catatan: `mammoth/mammoth.browser` memakai `DOMParser`/`document` (tidak ada di Web Worker), jadi hanya `xlsx` yang aman dipindah apa adanya.
+- Status: **diperbaiki untuk `xlsx`.** `SheetViewer` menjalankan `XLSX.read` + `sheet_to_json` di `web/src/workers/sheetWorker.js` dan menerima maksimal 500 baris × 80 kolom per lembar; `mammoth` tetap di main thread.
 
 ### P17. Pencocokan subtree/anak memakai wildcard di depan → `SCAN` tanpa indeks
 - Lokasi: listing `internal/handler/file.go:168-178`; adopsi `internal/handler/file_adopt.go:47,171`; browse share `internal/handler/share_browse.go:170`; subtree `internal/handler/file_query.go` (`subtreeMatch`, `whereDescendants`, `rewriteDescendantPaths`); trash/restore `internal/handler/file_trash.go`.
@@ -275,7 +277,7 @@ query = query.Where("path LIKE ? ESCAPE '\\'", pattern) // pattern = "dir/%"
 - **Range/resume**: unduhan dan pratinjau menjawab `Range` + `Accept-Ranges` (`internal/handler/file.go:498-518`, `internal/handler/preview.go:202-245`); `http.ServeContent` untuk thumbnail.
 - **ZIP dialirkan**, bukan disusun di memori (`internal/handler/file_folder_download.go:186`).
 - **Durabilitas hemat**: tidak ada `fsync` per chunk (rasional jelas), assembly `fsync` sekali + `syncDir` (`internal/storage/local_chunked.go:95-103,260-277`).
-- **Pemisahan bundel**: `Admin`/`ShareView`/`NotFound` lazy (`web/src/App.jsx:22-24`), xlsx & mammoth on-demand, sourcemap dimatikan (`web/vite.config.js:34`).
+- **Pemisahan bundel**: `Admin`/`ShareView`/`NotFound` lazy (`web/src/App.jsx:22-24`), xlsx di worker on-demand, mammoth on-demand, sourcemap dimatikan (`web/vite.config.js:34`).
 - **Rate limiter** menyapu entri kedaluwarsa (tanpa kebocoran memori) (`internal/middleware/auth.go:276-282`); refresh token dideduplikasi satu penerbangan.
 - **Thumbnail** memakai `ServeContent` (If-Modified-Since/Range) dan `IntersectionObserver` menunda kerja per-baris (`web/src/hooks/useInView.js`).
 - **Cache-Control**: `immutable` untuk aset ber-hash, `no-store` untuk shell (`cmd/server/main.go:485-490,543`).
@@ -289,7 +291,7 @@ query = query.Where("path LIKE ? ESCAPE '\\'", pattern) // pattern = "dir/%"
 3. **Re-render frontend (P6, P12)** — ✅ P6 (pisah context) + P12 (guard scroll listener + memoize value).
 4. **Timeout transfer (P5)** — ✅ ternyata sudah tertangani (`liftTransferDeadlines`); audit awal keliru menandainya.
 5. **DB (P4, P8, P9, P11, P17)** — ✅ P4 + P8 + P9 + P11 + P17. P9 memakai indeks FTS5 trigram (tag `sqlite_fts5` di Makefile/Dockerfile) dengan fallback LIKE.
-6. **Render daftar (P13)** — ✅ `content-visibility` pada baris daftar. ⏳ P14 (parsing di Web Worker) & P15 (listing disk + adopsi) tetap rekomendasi.
+6. **Render daftar (P13)** — ✅ `content-visibility` pada baris daftar. **Parsing spreadsheet (P14)** — ✅ SheetJS di Web Worker; mammoth tetap main thread. ⏳ P15 (listing disk + adopsi) tetap rekomendasi.
 7. **Bukan masalah lagi** — P5 (sudah tertangani di kode), P10 & P16 (endpoint tidak dipakai frontend lagi).
 
 ---

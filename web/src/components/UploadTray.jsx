@@ -64,6 +64,7 @@ export default function UploadTray() {
   if (!uploads.length && !resumableUploads.length) return null
 
   const active = uploads.filter((u) => u.status === 'uploading' || u.status === 'pending')
+  const hasFinishedRows = uploads.length > active.length
   const failed = uploads.filter((u) => u.status === 'error')
   const done = uploads.filter((u) => u.status === 'done')
 
@@ -120,10 +121,10 @@ export default function UploadTray() {
               {isMinimized ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
             </button>
           )}
-          {/* Only rows are dismissible here. With nothing but the resume prompt
-              left, the X would clear an already-empty list and appear dead; the
-              prompt's own Discard is the way out of that state. */}
-          {uploads.length > 0 && (
+          {/* Only finished rows are dismissible here; active rows stay so they
+              keep their cancel buttons. With nothing to clear, or only the
+              resume prompt left, the X would look dead. */}
+          {hasFinishedRows && (
             <button className="icon-close icon-close-danger" onClick={clearUploads} aria-label="Dismiss">
               <X size={15} />
             </button>

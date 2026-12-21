@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -40,6 +41,14 @@ func (h *AdminHandler) GetShares(c *gin.Context) {
 	}
 	if ps := c.Query("page_size"); ps != "" {
 		fmt.Sscanf(ps, "%d", &pageSize)
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 50
+	} else if pageSize > 200 {
+		pageSize = 200
 	}
 
 	ctx := c.Request.Context()
@@ -119,6 +128,10 @@ func (h *AdminHandler) DeleteShare(c *gin.Context) {
 	}
 
 	if err := h.shareService.DeleteShareByID(c.Request.Context(), shareID); err != nil {
+		if errors.Is(err, share.ErrShareNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "share link not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete share link"})
 		return
 	}

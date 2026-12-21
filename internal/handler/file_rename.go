@@ -395,6 +395,7 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 	// when the source was adopted from disk and carried no quota.
 	charged := true
 	newFile := &model.File{
+		ID:           uuid.New(),
 		UserID:       userID,
 		ParentID:     targetParentID,
 		Name:         newName,
@@ -427,12 +428,16 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 	descendants := h.descendantsOf(file.UserID, file.Path)
 
 	// Build the clones up front. The per-row fields (the rewritten path, the
-	// charge flag) are why this is not a plain INSERT ... SELECT, and they are
-	// handed to one batched insert below instead of a statement each.
+	// parent link, the charge flag) are why this is not a plain INSERT ... SELECT,
+	// and they are handed to one batched insert below instead of a statement
+	// each. Parent IDs are resolved from the freshly assigned IDs, so the whole
+	// subtree is complete before it reaches SQLite.
 	clones := make([]model.File, 0, len(descendants))
+	byPath := make(map[string]uuid.UUID, len(descendants)+1)
+	byPath[newPath] = newFile.ID
 	for _, d := range descendants {
 		clone := d
-		clone.ID = uuid.UUID{}
+		clone.ID = uuid.New()
 		clone.UserID = userID // the copy belongs to whoever made it
 		// A cloned adopted row must not stay uncharged: the copy handler
 		// adds every copied byte to used_bytes, so its rows have to be
@@ -443,9 +448,15 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 		clone.OriginalPath = ""
 		clone.IsTrashed = false
 		clone.TrashedAt = nil
-		// parent_id is re-derived from paths by reparentCopiedSubtree below.
 		clone.ParentID = nil
 		clones = append(clones, clone)
+		byPath[clone.Path] = clone.ID
+	}
+	for i := range clones {
+		if parentID, ok := byPath[parentDir(clones[i].Path)]; ok {
+			pid := parentID
+			clones[i].ParentID = &pid
+		}
 	}
 
 	// One transaction, and a failure aborts it. The bytes are already on disk by
@@ -476,7 +487,6 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create file records"})
 		return
 	}
-	h.reparentCopiedSubtree(userID, newPath)
 
 	if addedBytes > 0 {
 		h.db.Model(&model.User{}).Where("id = ?", userID).
@@ -486,32 +496,6 @@ func (h *FileHandler) CopyFile(c *gin.Context) {
 	logAudit(h.db, c, userID, "copy", "file", &newFile.ID, "Copied to: "+newPath)
 
 	c.JSON(http.StatusCreated, toResponse(sc, newFile))
-}
-
-// reparentCopiedSubtree fixes parent_id across a freshly copied subtree by
-// matching each cloned row's path to its parent path. Scoped to the copy's new
-// root, since that is the only thing being rebuilt.
-func (h *FileHandler) reparentCopiedSubtree(userID uuid.UUID, dstRoot string) {
-	var clones []model.File
-	whereSubtree(h.db.Where("user_id = ?", userID), "path", dstRoot).Find(&clones)
-
-	byPath := make(map[string]uuid.UUID, len(clones)+1)
-	var rootRow model.File
-	if err := h.db.First(&rootRow, "user_id = ? AND path = ?", userID, dstRoot).Error; err == nil {
-		byPath[dstRoot] = rootRow.ID
-	}
-	for i := range clones {
-		byPath[clones[i].Path] = clones[i].ID
-	}
-
-	for i := range clones {
-		cl := &clones[i]
-		parentID, ok := byPath[parentDir(cl.Path)]
-		if !ok {
-			continue
-		}
-		h.db.Model(&model.File{}).Where("id = ?", cl.ID).Update("parent_id", parentID)
-	}
 }
 
 // availableName returns name, or "name (2)" / "name (3)" ... when something with
@@ -528,7 +512,14 @@ func (h *FileHandler) availableName(sc scope.Scope, dir, name string) (string, e
 		err := scoped(sc, h.db.Model(&model.File{})).
 			Where("path = ? AND is_trashed = ?", candidatePath, false).
 			Count(&count).Error
-		return count > 0, err
+		if err != nil || count > 0 {
+			return count > 0, err
+		}
+		// A row-free file on disk is still occupied. Checking only the table
+		// made the copy pick the original name and then fail with 409 on the
+		// disk guard instead of auto-renaming to "name (2)".
+		onDisk, err := h.storage.Exists(context.Background(), candidatePath)
+		return onDisk, err
 	}
 
 	ok, err := exists(name)

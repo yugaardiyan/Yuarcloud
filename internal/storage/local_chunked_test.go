@@ -103,6 +103,29 @@ func TestWriteChunkFailureDoesNotCount(t *testing.T) {
 	}
 }
 
+func TestWriteChunkDuplicateCannotChangeSize(t *testing.T) {
+	ls := newTestStorage(t)
+	ctx := context.Background()
+
+	ls.CreateUploadSession("up", "f.bin", "f.bin", 12, 6, 2, time.Hour)
+	if _, err := ls.WriteChunk(ctx, "up", 0, bytes.NewReader(nil), 0); err != nil {
+		t.Fatalf("seed zero-byte chunk: %v", err)
+	}
+	if _, err := ls.WriteChunk(ctx, "up", 0, bytes.NewReader([]byte("aaaaaa")), 6); err != ErrSizeMismatch {
+		t.Fatalf("duplicate with a different size: want ErrSizeMismatch, got %v", err)
+	}
+	session, _ := ls.GetUploadSession("up")
+	if session.ReceivedBytes != 0 {
+		t.Fatalf("rejected retry changed accounting: ReceivedBytes = %d", session.ReceivedBytes)
+	}
+}
+
+func TestStopCleanupLoopIsIdempotent(t *testing.T) {
+	ls := newTestStorage(t)
+	ls.Stop()
+	ls.Stop()
+}
+
 func TestAssembleChunksRejectsIncompleteUpload(t *testing.T) {
 	ls := newTestStorage(t)
 	ctx := context.Background()

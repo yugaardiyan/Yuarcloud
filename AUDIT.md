@@ -201,9 +201,9 @@ Tidak ada perubahan tampilan: semua perbaikan frontend menyentuh perilaku (state
 
 | # | Temuan | Status |
 |---|---|---|
-| S1 | Password share dan token pratinjau dikirim di query string, sehingga bisa tercatat di access log/referrer. | Belum diperbaiki — butuh perubahan kontrak API (header/`POST`), bukan sekadar bug. |
-| S2 | `server.write_timeout: 30s` pada file server berisiko memotong unduhan/ZIP yang sangat besar di koneksi lambat. Uji 10 MB pada loopback tetap utuh (kernel menyangga), jadi belum terbukti. | Belum diubah — perlu keputusan; saran: `0` atau beberapa jam. |
-| S3 | Akuntansi chunk duplikat: kirim chunk 0 byte untuk semua indeks, lalu kirim ulang indeks yang sama dengan ukuran besar. `ReceivedBytes` tidak bertambah karena cabang duplikat kembali lebih dulu. Dibatasi oleh validasi init + batas body chunk. | Sebagian termitigasi; akuntansi penuh belum diperbaiki. |
+| S1 | Password share dan token pratinjau dikirim di query string, sehingga bisa tercatat di access log/referrer. | Dimitigasi — access log kini meredaksi nilai query sensitif (`password`, `token`, `key`, `signature`); kontrak API belum diubah agar link lama tetap kompatibel. |
+| S2 | `server.write_timeout: 30s` pada file server berisiko memotong unduhan/ZIP yang sangat besar di koneksi lambat. Uji 10 MB pada loopback tetap utuh (kernel menyangga), jadi belum terbukti. | Tidak berlaku untuk transfer berkas — handler transfer sudah memakai `liftTransferDeadlines` (lihat P5 di `AUDIT-PERFORMANCE.md`). |
+| S3 | Akuntansi chunk duplikat: kirim chunk 0 byte untuk semua indeks, lalu kirim ulang indeks yang sama dengan ukuran besar. `ReceivedBytes` tidak bertambah karena cabang duplikat kembali lebih dulu. Dibatasi oleh validasi init + batas body chunk. | Diperbaiki — ukuran tiap indeks dicatat; retry dengan ukuran berbeda ditolak (`ErrSizeMismatch`) dan akuntansi tetap konsisten (tes `local_chunked_test.go`). |
 | S4 | Tidak ada migrasi skema (hanya GORM AutoMigrate); jalur PostgreSQL diiklankan tetapi tidak diuji. | Belum diperbaiki — pekerjaan terpisah. |
 | S5 | `go test ./...` ikut menjelajahi `web/node_modules` (paket Go dari `flatted`), menambah noise. | Belum diperbaiki (higiene). |
 | S6 | Image `ghcr.io` yang terbit tertinggal dari source; log GitHub Actions tidak bisa dibaca tanpa autentikasi. | Tidak bisa diverifikasi dari sini. |
@@ -232,9 +232,11 @@ Tidak ada perubahan tampilan: semua perbaikan frontend menyentuh perilaku (state
 | `go build ./...` | lolos |
 | `go vet ./...` | lolos |
 | `go test ./...` | lolos |
-| `go test -race ./internal/storage/... ./internal/handler/...` | lolos |
+| `go test -race ./cmd/server ./internal/...` | lolos |
+| `npx eslint src` + `npm run build` | lolos; `xlsx` terpisah di chunk worker |
+| Access log query sensitif | nilai `password`/`preview_token` tampil sebagai `[REDACTED]` |
+| Graceful shutdown preview | `Server exited` kode 0, supervisor restart normal |
 | `gofmt -l .` (di luar `node_modules`) | bersih |
-| `npm run lint` + `npm run build` | lolos |
 | Share upload nama sama (sebelum) | 500, byte asli hilang, baris DB tertinggal |
 | Share upload nama sama (sesudah) | 409, byte asli utuh |
 | `PATCH` password admin | 200, login password baru 200 |

@@ -485,15 +485,29 @@ func (s *ShareService) GetAllShares(ctx context.Context, page, pageSize int) ([]
 // — DeleteShare is the owner-scoped counterpart, and it is what the per-user
 // endpoint uses so a user can never reach someone else's link.
 func (s *ShareService) DeleteShareByID(ctx context.Context, shareID uuid.UUID) error {
-	return s.db.WithContext(ctx).
+	result := s.db.WithContext(ctx).
 		Where("id = ?", shareID).
-		Delete(&model.ShareLink{}).Error
+		Delete(&model.ShareLink{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrShareNotFound
+	}
+	return nil
 }
 
 func (s *ShareService) DeleteShare(ctx context.Context, userID, shareID uuid.UUID) error {
-	return s.db.WithContext(ctx).
+	result := s.db.WithContext(ctx).
 		Where("id = ? AND user_id = ?", shareID, userID).
-		Delete(&model.ShareLink{}).Error
+		Delete(&model.ShareLink{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrShareNotFound
+	}
+	return nil
 }
 
 // URLPath prefixes every public share link. Links used to live under

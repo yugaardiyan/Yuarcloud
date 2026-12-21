@@ -73,11 +73,15 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
   const [copySuccess, setCopySuccess] = useState(null)
   const [pendingDelete, setPendingDelete] = useState(null)
 
+  // Escape belongs to the confirmation dialog while it is open: closing the
+  // whole share sheet from under it left the pending delete stranded.
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !pendingDelete) onClose()
+    }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, pendingDelete])
 
   // Defensive load: always land on a valid array so the render never throws
   // and the list can never go "blank" because of a transient shape mismatch.
@@ -163,22 +167,35 @@ export default function ShareModal({ fileId, fileIds, fileName, isDir = false, o
   }
 
   const copyToClipboard = async (url) => {
+    let copied = false
+    let successMessage = 'Link copied to clipboard'
     try {
       await navigator.clipboard.writeText(url)
-      setCopySuccess(url)
-      toast.success('Link copied to clipboard')
-      setTimeout(() => setCopySuccess(null), 2000)
+      copied = true
     } catch {
       const textarea = document.createElement('textarea')
       textarea.value = url
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
       document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
-      setCopySuccess(url)
-      toast.success('Link copied')
-      setTimeout(() => setCopySuccess(null), 2000)
+      try {
+        textarea.select()
+        copied = document.execCommand('copy')
+        if (copied) successMessage = 'Link copied'
+      } catch {
+        copied = false
+      } finally {
+        document.body.removeChild(textarea)
+      }
     }
+    if (!copied) {
+      toast.error('Could not copy the link. Select it instead.')
+      return
+    }
+    setCopySuccess(url)
+    toast.success(successMessage)
+    setTimeout(() => setCopySuccess(null), 2000)
   }
 
   // Optimistic delete: drop the row immediately so the list feels instant

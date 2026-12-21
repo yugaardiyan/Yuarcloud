@@ -107,18 +107,26 @@ type UploadSession struct {
 	// cannot tell a completed upload from one that received the same chunk twice
 	// and is still missing another, so the index set is the source of truth and
 	// UploadedChunks is just its size.
-	received  map[int]struct{}
-	TempDir   string
-	Checksum  string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	received map[int]struct{}
+	// receivedSizes records the accepted length of each index so a retry that
+	// changes its size cannot overwrite the chunk without changing accounting.
+	receivedSizes map[int]int64
+	TempDir       string
+	Checksum      string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
 }
 
-// MarkReceived records a chunk index. Callers must hold the storage lock.
-func (u *UploadSession) MarkReceived(index int) {
+// MarkReceived records a chunk index and its accepted length. Callers must
+// hold the storage lock.
+func (u *UploadSession) MarkReceived(index int, size int64) {
 	if u.received == nil {
 		u.received = make(map[int]struct{})
 	}
+	if u.receivedSizes == nil {
+		u.receivedSizes = make(map[int]int64)
+	}
 	u.received[index] = struct{}{}
+	u.receivedSizes[index] = size
 	u.UploadedChunks = len(u.received)
 }

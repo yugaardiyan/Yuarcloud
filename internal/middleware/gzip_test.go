@@ -63,7 +63,14 @@ func TestGzipPassthroughWithoutAcceptEncoding(t *testing.T) {
 }
 
 func TestGzipSkipsTransferAndHealthRoutes(t *testing.T) {
-	for _, path := range []string{"/api/files/1/download", "/health"} {
+	for _, path := range []string{
+		"/api/files/1/download",
+		"/api/files/1/download-zip",
+		"/api/files/1/preview",
+		"/api/shares/tok/download",
+		"/api/shares/tok/preview",
+		"/health",
+	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Accept-Encoding", "gzip")
 		w := httptest.NewRecorder()
@@ -71,6 +78,23 @@ func TestGzipSkipsTransferAndHealthRoutes(t *testing.T) {
 		if got := w.Header().Get("Content-Encoding"); got != "" {
 			t.Fatalf("%s: Content-Encoding = %q, want empty", path, got)
 		}
+	}
+}
+
+func TestGzipCompressesAPIListsNotTransfers(t *testing.T) {
+	if skipGzipPath("/api/files/1/download") == false ||
+		skipGzipPath("/api/files/1/preview") == false ||
+		skipGzipPath("/api/files/download-zip") == false {
+		t.Fatal("raw transfer routes must stay uncompressed")
+	}
+	if skipGzipPath("/api/files/photos") {
+		t.Fatal("/api/files/photos is JSON and should be compressed")
+	}
+	if skipGzipPath("/api/files/search") {
+		t.Fatal("/api/files/search is JSON and should be compressed")
+	}
+	if skipGzipPath("/api/shares/tok/children") {
+		t.Fatal("share children listing is JSON and should be compressed")
 	}
 }
 

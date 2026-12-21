@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -178,7 +179,7 @@ func PruneAuditLogs(db *gorm.DB, retain time.Duration) (int64, error) {
 // The immediate run is what makes a server that was off for a month come back
 // already trimmed, rather than carrying the backlog for a day. The daily tick
 // is only there so an install left running for a year does the same.
-func StartAuditRetention(db *gorm.DB, retain time.Duration) {
+func StartAuditRetention(db *gorm.DB, retain time.Duration) func() {
 	prune := func() {
 		n, err := PruneAuditLogs(db, retain)
 		switch {
@@ -189,11 +190,26 @@ func StartAuditRetention(db *gorm.DB, retain time.Duration) {
 		}
 	}
 	prune()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var once sync.Once
 	go func() {
-		for range time.NewTicker(24 * time.Hour).C {
-			prune()
+		defer close(done)
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				prune()
+			}
 		}
 	}()
+	return func() {
+		once.Do(func() { close(stop) })
+		<-done
+	}
 }
 
 // Shutdown checkpoints and closes the database.

@@ -2,6 +2,7 @@ package share
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -65,6 +66,37 @@ func seedOwner(t *testing.T, db *gorm.DB) (uuid.UUID, uuid.UUID) {
 		t.Fatalf("seed file: %v", err)
 	}
 	return owner.ID, file.ID
+}
+
+func TestDeleteShareReportsMissingRow(t *testing.T) {
+	db := freshShareDB(t)
+	owner, fileID := seedOwner(t, db)
+	stranger := model.User{
+		ID: uuid.New(), Username: "stranger", Email: "stranger@test",
+		PasswordHash: "x", IsActive: true,
+	}
+	if err := db.Create(&stranger).Error; err != nil {
+		t.Fatalf("seed stranger: %v", err)
+	}
+	seedShare(t, db, owner, fileID, "delete", nil)
+	var link model.ShareLink
+	if err := db.Where("token = ?", "delete").First(&link).Error; err != nil {
+		t.Fatalf("load share: %v", err)
+	}
+	svc := NewShareService(db, "", 0, 0, false, 0)
+
+	if err := svc.DeleteShare(context.Background(), stranger.ID, link.ID); !errors.Is(err, ErrShareNotFound) {
+		t.Fatalf("non-owner delete error = %v, want ErrShareNotFound", err)
+	}
+	if err := svc.DeleteShare(context.Background(), owner, link.ID); err != nil {
+		t.Fatalf("owner delete: %v", err)
+	}
+	if err := svc.DeleteShare(context.Background(), owner, link.ID); !errors.Is(err, ErrShareNotFound) {
+		t.Fatalf("second delete error = %v, want ErrShareNotFound", err)
+	}
+	if err := svc.DeleteShareByID(context.Background(), uuid.New()); !errors.Is(err, ErrShareNotFound) {
+		t.Fatalf("admin delete missing error = %v, want ErrShareNotFound", err)
+	}
 }
 
 func TestExpiredLinkIsNotListed(t *testing.T) {

@@ -108,18 +108,22 @@ func (h *FileHandler) Photos(c *gin.Context) {
 }
 
 // Memories returns the media captured on today's calendar day in earlier years,
-// grouped by year. It reads a bounded window of dated media and filters in Go:
-// the date columns carry a timezone suffix SQLite's strftime does not parse, and
-// the alternative — one indexed range query per year — is more code for a strip
-// that holds a handful of images.
+// grouped by year. taken_at is stored as "YYYY-MM-DD HH:MM:SS±HH:MM", so the
+// month-day and year are plain text slices even though SQLite's strftime does
+// not parse the timezone suffix. Filtering on those slices in SQL keeps the
+// bounded scan to rows that can actually match; filtering only in Go meant a
+// large recent library filled the scan window and hid older years entirely.
 func (h *FileHandler) Memories(c *gin.Context) {
 	sc := reqScope(c)
+	now := time.Now()
 
 	var files []model.File
 	if err := scoped(sc, h.db).
 		Where("is_trashed = ? AND is_dir = ?", false, false).
 		Where(mediaWhere).
 		Where("taken_at IS NOT NULL").
+		Where("substr(taken_at, 6, 5) = ?", now.Format("01-02")).
+		Where("substr(taken_at, 1, 4) < ?", now.Format("2006")).
 		Order("taken_at DESC").
 		Limit(memoriesScan).
 		Find(&files).Error; err != nil {
@@ -127,8 +131,6 @@ func (h *FileHandler) Memories(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load memories"})
 		return
 	}
-
-	now := time.Now()
 	byYear := make(map[int][]model.FileResponse)
 	years := make([]int, 0, 8)
 	for i := range files {
@@ -248,8 +250,8 @@ type takenAtBackfill struct {
 }
 
 // scheduleTakenAtBackfill launches one pass if none is running. It returns
-// immediately; the pass runs on a detached goroutine with its own background
-// context, because the request that triggered it is about to end.
+// immediately; the pass runs on a tracked background goroutine with its own
+// background context, because the request that triggered it is about to end.
 func (h *FileHandler) scheduleTakenAtBackfill(sc scope.Scope) {
 	if h == nil || h.db == nil || h.storage == nil {
 		return
@@ -267,14 +269,19 @@ func (h *FileHandler) scheduleTakenAtBackfill(sc scope.Scope) {
 	offset := b.offset
 	b.mu.Unlock()
 
-	go func() {
+	started := h.background.start(func() {
 		defer func() {
 			b.mu.Lock()
 			b.running = false
 			b.mu.Unlock()
 		}()
 		h.runTakenAtBackfill(sc, offset)
-	}()
+	})
+	if !started {
+		b.mu.Lock()
+		b.running = false
+		b.mu.Unlock()
+	}
 }
 
 func (h *FileHandler) runTakenAtBackfill(sc scope.Scope, offset int) {
