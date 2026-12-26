@@ -5208,6 +5208,38 @@ input.input[type='number'] {
   pointer-events: none;
 }
 
+.preview-image-placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: auto;
+  pointer-events: none;
+}
+
+/* The sharp copy fades over the cached thumbnail rather than replacing it in
+   one frame. The thumbnail stays mounted underneath for the fade and is only
+   removed after it finishes, so there is never a blank frame in between. */
+.preview-image-sharp {
+  opacity: 0;
+}
+
+.preview-image-sharp.is-loaded {
+  opacity: 1;
+  animation: preview-image-fade 120ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes preview-image-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-image-sharp.is-loaded {
+    animation: none;
+  }
+}
+
 .preview-image-stage.is-sliding .preview-image {
   will-change: transform;
 }

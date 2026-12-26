@@ -29,11 +29,25 @@ const SLIDE_MS = 240
 const SLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
 const SLIDE_TRANSITION = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`
 
-export default function ImageViewer({ src, alt, canPage, onPage }) {
+// Keep the cached thumbnail underneath until the sharp copy finishes fading in.
+// A short ease-out fade stays smooth while making a cached image feel immediate.
+const FADE_MS = 120
+const PLACEHOLDER_HOLD_MS = FADE_MS + 30
+
+export default function ImageViewer({ src, placeholderSrc, alt, canPage, onPage, onImageLoaded }) {
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
-  const [loaded, setLoaded] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const assetKey = `${src || ''}\n${placeholderSrc || ''}`
+  const [loadedSrc, setLoadedSrc] = useState(null)
+  const [failedSrc, setFailedSrc] = useState(null)
+  const [placeholderLoadedKey, setPlaceholderLoadedKey] = useState(null)
+  const [placeholderFailedKey, setPlaceholderFailedKey] = useState(null)
+  const [placeholderHiddenKey, setPlaceholderHiddenKey] = useState(null)
+  const loaded = loadedSrc === src
+  const failed = failedSrc === src
+  const placeholderLoaded = placeholderLoadedKey === assetKey
+  const placeholderFailed = placeholderFailedKey === assetKey
+  const placeholderHidden = placeholderHiddenKey === assetKey
 
   // The page currently sliding between two pictures, or null when settled.
   const [slide, setSlide] = useState(null)
@@ -54,9 +68,15 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
   useEffect(() => {
     setZoom(1)
     setPan({ x: 0, y: 0 })
-    setLoaded(false)
-    setFailed(false)
   }, [src])
+
+  // Once the sharp copy has loaded, leave the placeholder underneath for the
+  // duration of the crossfade and only then remove it from the DOM.
+  useEffect(() => {
+    if (!loaded || !placeholderSrc) return undefined
+    const id = setTimeout(() => setPlaceholderHiddenKey(assetKey), PLACEHOLDER_HOLD_MS)
+    return () => clearTimeout(id)
+  }, [loaded, placeholderSrc, assetKey])
 
   const clamp = useCallback((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)), [])
 
@@ -238,6 +258,14 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
     return <div className="preview-fallback">This image could not be decoded by the browser.</div>
   }
 
+  const showPlaceholder = Boolean(placeholderSrc) && !placeholderFailed && !placeholderHidden
+  const imageTransform = slideStyles
+    ? slideStyles.incoming.transform
+    : `translate3d(${pan.x + swipe.dx}px, ${pan.y}px, 0) scale(${zoom})`
+  const imageTransition = slideStyles
+    ? slideStyles.incoming.transition
+    : swipe.active ? 'none' : undefined
+
   return (
     <div
       ref={stageRef}
@@ -262,22 +290,37 @@ export default function ImageViewer({ src, alt, canPage, onPage }) {
           style={slideStyles.outgoing}
         />
       )}
-      {!loaded && !slide && <div className="preview-loading">Loading…</div>}
+      {/* Painted behind the placeholder so a cached thumbnail covers the text
+          immediately instead of letting "Loading…" flash for one frame. */}
+      {!loaded && !slide && !(showPlaceholder && placeholderLoaded) && (
+        <div className="preview-loading">Loading…</div>
+      )}
+      {showPlaceholder && (
+        <img
+          className="preview-image preview-image-placeholder"
+          src={placeholderSrc}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          style={{ transform: imageTransform, transition: imageTransition }}
+          onLoad={() => setPlaceholderLoadedKey(assetKey)}
+          onError={() => setPlaceholderFailedKey(assetKey)}
+        />
+      )}
       <img
-        className="preview-image"
+        className={`preview-image preview-image-sharp${loaded ? ' is-loaded' : ''}`}
         src={src}
         alt={alt || ''}
         draggable={false}
         style={{
-          transform: slideStyles
-            ? slideStyles.incoming.transform
-            : `translate3d(${pan.x + swipe.dx}px, ${pan.y}px, 0) scale(${zoom})`,
-          transition: slideStyles
-            ? slideStyles.incoming.transition
-            : swipe.active ? 'none' : undefined,
+          transform: imageTransform,
+          transition: imageTransition,
         }}
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
+        onLoad={() => {
+          setLoadedSrc(src)
+          onImageLoaded?.()
+        }}
+        onError={() => setFailedSrc(src)}
       />
     </div>
   )

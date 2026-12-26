@@ -135,7 +135,7 @@ func NormalizeWidth(width int) int {
 // and a range of ~4000 widths made the cache grow without bound even for a
 // single image. Snapping up (never down) guarantees the served preview is at
 // least as sharp as the request.
-var widthTiers = [...]int{64, 128, 256, 512, 1024, 2048, 4096}
+var widthTiers = [...]int{64, 128, 256, 512, 1024, 1536, 2048, 4096}
 
 // ClosestWidth returns the smallest tier that is at least width, or the
 // largest tier for a width above the range (NormalizeWidth rejects those
@@ -147,6 +147,26 @@ func ClosestWidth(width int) int {
 		}
 	}
 	return widthTiers[len(widthTiers)-1]
+}
+
+func orientImage(img image.Image, orientation int) image.Image {
+	switch orientation {
+	case 2:
+		return imaging.FlipH(img)
+	case 3:
+		return imaging.Rotate180(img)
+	case 4:
+		return imaging.FlipV(img)
+	case 5:
+		return imaging.Transpose(img)
+	case 6:
+		return imaging.Rotate270(img)
+	case 7:
+		return imaging.Transverse(img)
+	case 8:
+		return imaging.Rotate90(img)
+	}
+	return img
 }
 
 func mimeBase(mime string) string {
@@ -209,17 +229,23 @@ func (r *Renderer) RenderWithTakenAt(src io.Reader, mime string, maxDim int) ([]
 		return nil, "", nil, ErrTooLarge
 	}
 
-	img, err := imaging.Decode(bytes.NewReader(raw), imaging.AutoOrientation(true))
+	img, err := imaging.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, "", nil, err
 	}
 
 	if b := img.Bounds(); b.Dx() > maxDim || b.Dy() > maxDim {
-		// CatmullRom is a good middle ground for a large downscale: sharper
-		// than a box average, cheaper than Lanczos, and free of the ring it
-		// would put around edges.
-		img = imaging.Fit(img, maxDim, maxDim, imaging.CatmullRom)
+		// CatmullRom keeps thumbnails crisp; screen previews drop at least 2x on
+		// typical photos, where Box is faster with no visible difference.
+		filter := imaging.CatmullRom
+		if maxDim >= 1024 {
+			filter = imaging.Box
+		}
+		img = imaging.Fit(img, maxDim, maxDim, filter)
 	}
+	// Rotating the large decoded frame costs more than rotating the downscaled
+	// copy, and both land on the same upright pixels.
+	img = orientImage(img, jpegOrientation(raw))
 
 	outMime := OutputMime(mime)
 	var buf bytes.Buffer

@@ -4,6 +4,7 @@ import { Heart, ImageOff, RefreshCw, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { fileApi, apiError } from '../utils/api'
 import { previewGroupOf } from '../utils/fileType'
+import { cancelImagePreviewWarm, scheduleImagePreviewWarm, warmImagePreview } from '../utils/previewWarm'
 import { useFiles } from '../context/FileContext'
 import FileThumb from '../components/FileThumb'
 import PreviewModal from '../components/PreviewModal'
@@ -88,6 +89,9 @@ function PhotoTile({ item, busy, onOpen, onToggleFavorite, onRemove }) {
         type="button"
         className="photo-open"
         onClick={onOpen}
+        onPointerEnter={(e) => { if (e.pointerType === 'mouse') scheduleImagePreviewWarm(item) }}
+        onPointerLeave={cancelImagePreviewWarm}
+        onPointerDown={(e) => { if (e.button === 0) warmImagePreview(item) }}
         aria-label={`Open ${item.name}`}
       >
         <FileThumb item={item} width={TILE_WIDTH} />
@@ -122,6 +126,7 @@ export default function Photos() {
   const [moreError, setMoreError] = useState(null)
   const [memories, setMemories] = useState([])
   const [previewId, setPreviewId] = useState(null)
+  const [previewThumbWidth, setPreviewThumbWidth] = useState(TILE_WIDTH)
   const [busyFavorites, setBusyFavorites] = useState(() => new Set())
   const [busyRemoves, setBusyRemoves] = useState(() => new Set())
 
@@ -338,7 +343,13 @@ export default function Photos() {
                           key={item.id}
                           type="button"
                           className="memory-item"
-                          onClick={() => setPreviewId(item.id)}
+                          onClick={() => {
+                            setPreviewThumbWidth(MEMORY_WIDTH)
+                            setPreviewId(item.id)
+                          }}
+                          onPointerEnter={(e) => { if (e.pointerType === 'mouse') scheduleImagePreviewWarm(item) }}
+                          onPointerLeave={cancelImagePreviewWarm}
+                          onPointerDown={(e) => { if (e.button === 0) warmImagePreview(item) }}
                           aria-label={`Open ${item.name}, ${group.year}`}
                         >
                           <FileThumb item={item} width={MEMORY_WIDTH} />
@@ -410,7 +421,10 @@ export default function Photos() {
                         key={item.id}
                         item={item}
                         busy={busyFavorites.has(item.id) || busyRemoves.has(item.id)}
-                        onOpen={() => setPreviewId(item.id)}
+                        onOpen={() => {
+                          setPreviewThumbWidth(TILE_WIDTH)
+                          setPreviewId(item.id)
+                        }}
                         onToggleFavorite={() => toggleFavorite(item)}
                         onRemove={() => removeMissing(item)}
                       />
@@ -446,6 +460,7 @@ export default function Photos() {
           onNavigate={stepPreview}
           onClose={() => setPreviewId(null)}
           onDownload={downloadItem}
+          placeholderWidth={previewThumbWidth}
         />
       )}
     </div>

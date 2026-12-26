@@ -1,9 +1,13 @@
 package imageproc
 
 import (
+	"bytes"
 	"encoding/binary"
+	"image/jpeg"
 	"testing"
 	"time"
+
+	"github.com/disintegration/imaging"
 )
 
 // buildExifTIFF lays out a minimal little-endian TIFF with an IFD0 DateTime and
@@ -54,6 +58,62 @@ func wrapJPEG(tiff []byte) []byte {
 	// Start of image, the APP1 segment, then start of scan to stop the walk.
 	out := append([]byte{0xFF, 0xD8}, seg...)
 	return append(out, 0xFF, 0xDA, 0, 2)
+}
+
+func buildOrientationTIFF(orientation uint16) []byte {
+	b := make([]byte, 26)
+	copy(b[0:2], "II")
+	binary.LittleEndian.PutUint16(b[2:4], 42)
+	binary.LittleEndian.PutUint32(b[4:8], 8)
+	binary.LittleEndian.PutUint16(b[8:10], 1)
+	binary.LittleEndian.PutUint16(b[10:12], 0x0112)
+	binary.LittleEndian.PutUint16(b[12:14], 3)
+	binary.LittleEndian.PutUint32(b[14:18], 1)
+	binary.LittleEndian.PutUint16(b[18:20], orientation)
+	return b
+}
+
+func withOrientation(jpegBytes []byte, orientation uint16) []byte {
+	payload := append([]byte("Exif\x00\x00"), buildOrientationTIFF(orientation)...)
+	seg := make([]byte, 4+len(payload))
+	seg[0], seg[1] = 0xFF, 0xE1
+	binary.BigEndian.PutUint16(seg[2:4], uint16(2+len(payload)))
+	copy(seg[4:], payload)
+	out := append([]byte{}, jpegBytes[:2]...)
+	out = append(out, seg...)
+	return append(out, jpegBytes[2:]...)
+}
+
+func TestJPEGOrientationMatchesAutoOrientation(t *testing.T) {
+	var src bytes.Buffer
+	if err := jpeg.Encode(&src, gradient(80, 50), &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatalf("encode source: %v", err)
+	}
+	for want := 1; want <= 8; want++ {
+		wrapped := withOrientation(src.Bytes(), uint16(want))
+		if got := jpegOrientation(wrapped); got != want {
+			t.Fatalf("jpegOrientation(%d) = %d", want, got)
+		}
+		expected, err := imaging.Decode(bytes.NewReader(wrapped), imaging.AutoOrientation(true))
+		if err != nil {
+			t.Fatalf("auto decode %d: %v", want, err)
+		}
+		decoded, err := imaging.Decode(bytes.NewReader(wrapped))
+		if err != nil {
+			t.Fatalf("decode %d: %v", want, err)
+		}
+		got := orientImage(decoded, want)
+		if got.Bounds() != expected.Bounds() {
+			t.Fatalf("orientation %d bounds = %v, want %v", want, got.Bounds(), expected.Bounds())
+		}
+		for y := got.Bounds().Min.Y; y < got.Bounds().Max.Y; y += 7 {
+			for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x += 7 {
+				if got.At(x, y) != expected.At(x, y) {
+					t.Fatalf("orientation %d pixel (%d,%d) mismatch", want, x, y)
+				}
+			}
+		}
+	}
 }
 
 func TestTakenAtPrefersDateTimeOriginal(t *testing.T) {

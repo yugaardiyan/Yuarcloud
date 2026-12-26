@@ -3,6 +3,7 @@ import { ArrowUpDown } from 'lucide-react'
 import { useFiles } from '../context/FileContext'
 import { useContextMenu } from './ContextMenuProvider'
 import { formatBytes, formatDate } from '../utils/helpers'
+import { cancelImagePreviewWarm, scheduleImagePreviewWarm, warmImagePreview } from '../utils/previewWarm'
 import { iconClassFor } from './FileIcon'
 import FileThumb from './FileThumb'
 import FileMenuButton from './FileMenuButton'
@@ -228,6 +229,13 @@ function FileList({ onOpen, onDownload, onFile }) {
             onDragEnter={drag.onDragEnter}
             onDragLeave={drag.onDragLeave}
             onDrop={drag.onDrop}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') scheduleImagePreviewWarm(item)
+            }}
+            onPointerLeave={cancelImagePreviewWarm}
+            onPointerDown={(e) => {
+              if (e.button === 0) warmImagePreview(item)
+            }}
             onClick={(e) => {
               if (e.detail === 2) return
               // In select mode a plain tap toggles selection instead of opening

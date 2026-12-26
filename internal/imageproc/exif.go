@@ -25,6 +25,39 @@ func TakenAt(raw []byte) (time.Time, bool) {
 	return readExifDate(tiff)
 }
 
+// jpegOrientation returns the EXIF orientation tag (1-8) of a JPEG, or 0 when
+// it is absent or invalid.
+func jpegOrientation(raw []byte) int {
+	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
+		return 0
+	}
+	tiff := jpegExifBlock(raw)
+	if len(tiff) < 8 {
+		return 0
+	}
+	var bo binary.ByteOrder
+	switch {
+	case tiff[0] == 'I' && tiff[1] == 'I':
+		bo = binary.LittleEndian
+	case tiff[0] == 'M' && tiff[1] == 'M':
+		bo = binary.BigEndian
+	default:
+		return 0
+	}
+	if bo.Uint16(tiff[2:4]) != 42 {
+		return 0
+	}
+	for _, e := range readIFD(tiff, bo, int(bo.Uint32(tiff[4:8]))) {
+		if e.tag != 0x0112 || e.typ != 3 || e.count != 1 || e.valOff+2 > len(tiff) {
+			continue
+		}
+		if v := int(bo.Uint16(tiff[e.valOff : e.valOff+2])); v >= 1 && v <= 8 {
+			return v
+		}
+	}
+	return 0
+}
+
 // exifTIFF returns the TIFF block an EXIF timestamp lives in, unwrapping the
 // JPEG APP1 segment when the source is a JPEG.
 func exifTIFF(raw []byte) []byte {

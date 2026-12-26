@@ -8,6 +8,7 @@ import { KIND, kindOf, canPreview, formatSize, previewGroupOf, GROUP_LABEL, GROU
 const SINGULAR_GROUP_LABEL = GROUP_SINGULAR
 import { fileApi } from '../utils/api'
 import { cachedPreviewToken, rememberPreviewToken, warmPreviewToken } from '../utils/previewToken'
+import { PREVIEW_WIDTH, warmAdjacentImages } from '../utils/previewWarm'
 import { claimKeyboard } from '../utils/keyboardOwner'
 import ImageViewer from './preview/ImageViewer'
 import VideoPlayer from './preview/VideoPlayer'
@@ -46,19 +47,6 @@ const KIND_LABEL = {
   [KIND.BINARY]: 'File',
 }
 
-// The width the image viewer asks the server for, in device pixels. A photo is
-// drawn at most one screen wide, so pulling the original over a slow link
-// spends bytes on detail no display can show; the server renders this size
-// instead and caches it. It is clamped so a phone does not download a desktop's
-// worth of pixels, and computed once so the URL — and the browser's copy of the
-// bytes — stays stable across opens.
-const PREVIEW_WIDTH = (() => {
-  if (typeof window === 'undefined') return 2048
-  const dpr = window.devicePixelRatio || 1
-  const pixels = Math.ceil((window.innerWidth || 1024) * dpr)
-  return Math.min(2560, Math.max(1024, pixels))
-})()
-
 export default function PreviewModal({
   item, items, onNavigate, onClose, onDownload,
   // Overrides so the viewer can be pointed at a source other than the signed-in
@@ -71,6 +59,9 @@ export default function PreviewModal({
   // Whether the viewer offers to create a share link. The public share page
   // turns this off: its visitor has no account to create one with.
   canShare = true,
+  // Width of the listing thumbnail already loaded for this file. Showing it
+  // while the sharp preview renders keeps the viewer from flashing empty.
+  placeholderWidth = 0,
 }) {
   const kind = kindOf(item)
 
@@ -155,6 +146,13 @@ export default function PreviewModal({
     warmPreviewToken(items[at + 1]?.id)
   }, [item?.id, items, needsPreviewToken])
 
+  // Warm neighbours after the current image shows so paging has the sharp copy
+  // ready; the public share page uses credential-free URLs and skips this path.
+  const warmNeighbours = useCallback(() => {
+    if (!needsPreviewToken) return
+    warmAdjacentImages(item, items)
+  }, [item, items, needsPreviewToken])
+
   const meta = useMemo(() => ({
     name: item?.name,
     size: formatSize(item?.size),
@@ -193,6 +191,11 @@ export default function PreviewModal({
     : needsPreviewToken
       ? (previewToken ? streamUrlFor(item, previewToken, PREVIEW_WIDTH) : null)
       : streamUrlFor(item, undefined, PREVIEW_WIDTH)
+  const placeholderUrl = !item || kind !== KIND.IMAGE || !placeholderWidth
+    ? null
+    : needsPreviewToken
+      ? (previewToken ? streamUrlFor(item, previewToken, placeholderWidth) : null)
+      : streamUrlFor(item, undefined, placeholderWidth)
   const blobUrl = item ? fetchUrlFor(item) : null
 
   useEffect(() => {
@@ -313,11 +316,13 @@ export default function PreviewModal({
                   item={item}
                   kind={kind}
                   streamUrl={streamUrl}
+                  placeholderUrl={placeholderUrl}
                   blobUrl={blobUrl}
                   viewable={canPreview(item)}
                   streamPending={!streamUrl}
                   onPage={onNavigate}
                   canPage={!!series}
+                  onImageLoaded={warmNeighbours}
                 />
               )}
             </div>
@@ -342,7 +347,7 @@ export default function PreviewModal({
   )
 }
 
-function PreviewBody({ item, kind, streamUrl, blobUrl, viewable, streamPending, onPage, canPage }) {
+function PreviewBody({ item, kind, streamUrl, placeholderUrl, blobUrl, viewable, streamPending, onPage, canPage, onImageLoaded }) {
   if (!viewable) return <UnsupportedPreview item={item} />
 
   // Only the media elements need the tokenised URL, so only they wait for it.
@@ -350,7 +355,7 @@ function PreviewBody({ item, kind, streamUrl, blobUrl, viewable, streamPending, 
   switch (kind) {
     case KIND.IMAGE:
       if (streamPending) return <div className="preview-loading">Loading…</div>
-      return <ImageViewer src={streamUrl} alt={item.name} canPage={canPage} onPage={onPage} />
+      return <ImageViewer src={streamUrl} placeholderSrc={placeholderUrl} alt={item.name} canPage={canPage} onPage={onPage} onImageLoaded={onImageLoaded} />
 
     case KIND.VIDEO:
       if (streamPending) return <div className="preview-loading">Loading…</div>

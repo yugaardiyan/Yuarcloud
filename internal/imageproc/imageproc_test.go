@@ -59,7 +59,7 @@ func TestNormalizeWidth(t *testing.T) {
 func TestClosestWidthSnapsUpToTier(t *testing.T) {
 	cases := map[int]int{
 		64: 64, 65: 128, 128: 128, 129: 256, 256: 256, 257: 512,
-		1000: 1024, 1025: 2048, 2048: 2048, 2049: 4096, 4096: 4096,
+		1000: 1024, 1025: 1536, 1536: 1536, 1537: 2048, 2048: 2048, 2049: 4096, 4096: 4096,
 	}
 	for in, want := range cases {
 		if got := ClosestWidth(in); got != want {

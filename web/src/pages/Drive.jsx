@@ -500,6 +500,7 @@ function Drive() {
           onNavigate={stepPreview}
           onClose={closePreview}
           onDownload={downloadItem}
+          placeholderWidth={64}
         />
       )}
 
